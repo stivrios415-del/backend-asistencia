@@ -1,6 +1,7 @@
 const express = require('express');
 const multer = require('multer');
 const router = express.Router();
+const { limiteCredencial } = require('../middleware/limites');
 const { verificarProfesor } = require('../middleware/auth');
 const estudianteController = require('../controllers/estudianteController');
 
@@ -23,7 +24,7 @@ const subirExcel = (req, res, next) => {
 // ═══════════════════════════════════════════════════════════════
 // ✅ RUTAS PÚBLICAS — sin token (para la credencial del estudiante)
 // ═══════════════════════════════════════════════════════════════
-router.get('/publico/:cedula', estudianteController.getEstudiantePublico);
+router.get('/publico/:cedula', limiteCredencial, estudianteController.getEstudiantePublico);
 
 // ═══════════════════════════════════════════════════════════════
 // 🔒 RUTAS PROTEGIDAS — requieren token de profesor/admin

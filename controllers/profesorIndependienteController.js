@@ -1,6 +1,27 @@
 const { supabase, supabaseAdmin } = require('../config/supabase');
 const { parseExcel } = require('../utils/excelParser');
 const ExcelJS = require('exceljs');
+const { ErrorHttp } = require('../middleware/errores');
+const { fechaHondurasHoy, horaHondurasAhora, primerDiaDelMes } = require('../utils/fechas');
+const { CLAVE_MINIMA } = require('../utils/validacion');
+const { nombreArchivoSeguro } = require('../utils/texto');
+const { subirPrivado, MIME_XLSX } = require('../services/almacenamiento');
+
+// Un profesor independiente solo accede a SUS clases y a lo que cuelga de ellas
+async function exigirClase(req, claseId) {
+  const { data } = await supabase.from('clases_independientes').select('id, nombre')
+    .eq('id', claseId).eq('profesor_id', req.user.id).maybeSingle();
+  if (!data) throw new ErrorHttp(403, 'No tienes acceso a esta clase');
+  return data;
+}
+
+async function exigirMateria(req, materiaId) {
+  const { data } = await supabase.from('materias_independientes').select('id, clase_id')
+    .eq('id', materiaId).maybeSingle();
+  if (!data) throw new ErrorHttp(404, 'La materia no existe');
+  await exigirClase(req, data.clase_id);
+  return data;
+}
 
 // ════════════════════════════════════════════════════════════════
 // AUTH
@@ -10,6 +31,9 @@ const registrarProfesorIndependiente = async (req, res) => {
   const { email, nombre, password } = req.body;
   if (!email || !nombre || !password) {
     return res.status(400).json({ error: 'Email, nombre y contraseña son obligatorios' });
+  }
+  if (password.length < CLAVE_MINIMA) {
+    return res.status(400).json({ error: `La contraseña debe tener al menos ${CLAVE_MINIMA} caracteres` });
   }
 
   try {
@@ -31,7 +55,6 @@ const registrarProfesorIndependiente = async (req, res) => {
       return res.status(400).json({ error: error.message });
     }
 
-    console.log(`✅ Profesor independiente registrado: ${email}`);
     res.json({ success: true, profesor: data });
   } catch (err) {
     console.error('❌ Error en registrarProfesorIndependiente:', err.message);
@@ -155,6 +178,7 @@ const crearMateria = async (req, res) => {
 
 const eliminarMateria = async (req, res) => {
   const { id } = req.params;
+  await exigirMateria(req, id);
   try {
     const { error } = await supabase
       .from('materias_independientes')
@@ -280,10 +304,14 @@ const bulkUploadEstudiantes = async (req, res) => {
 const eliminarEstudiante = async (req, res) => {
   const { cedula } = req.params;
   try {
+    const { data: clases, error: errClases } = await supabase
+      .from('clases_independientes').select('id').eq('profesor_id', req.user.id);
+    if (errClases) throw errClases;
     const { error } = await supabase
       .from('estudiantes_independientes')
       .delete()
-      .eq('cedula', cedula);
+      .eq('cedula', cedula)
+      .in('clase_id', clases.map((c) => c.id)); // solo en clases propias
     if (error) throw error;
     res.json({ success: true });
   } catch (err) {
@@ -301,10 +329,12 @@ const registrarAsistencia = async (req, res) => {
   if (!cedula || !clase_id || !materia_id) {
     return res.status(400).json({ error: 'Cédula, clase y materia son obligatorios' });
   }
+  const materia = await exigirMateria(req, materia_id);
+  if (materia.clase_id !== clase_id) throw new ErrorHttp(400, 'La materia no es de esa clase');
 
   try {
-    const hoy = new Date().toISOString().split('T')[0];
-    const ahora = new Date().toLocaleTimeString('en-GB', { hour12: false });
+    const hoy = fechaHondurasHoy();
+    const ahora = horaHondurasAhora();
 
     const { data: estudiante, error: errEst } = await supabase
       .from('estudiantes_independientes')
@@ -335,8 +365,9 @@ const registrarAsistencia = async (req, res) => {
 
 const getAsistenciaHoy = async (req, res) => {
   const { materiaId } = req.params;
+  await exigirMateria(req, materiaId);
   try {
-    const hoy = new Date().toISOString().split('T')[0];
+    const hoy = fechaHondurasHoy();
     const { data, error } = await supabase
       .from('asistencia_independiente')
       .select(`
@@ -355,8 +386,9 @@ const getAsistenciaHoy = async (req, res) => {
 
 const limpiarAsistenciaHoy = async (req, res) => {
   const { materiaId } = req.params;
+  await exigirMateria(req, materiaId);
   try {
-    const hoy = new Date().toISOString().split('T')[0];
+    const hoy = fechaHondurasHoy();
     const { error } = await supabase
       .from('asistencia_independiente')
       .delete()
@@ -375,6 +407,7 @@ const limpiarAsistenciaHoy = async (req, res) => {
 
 const getReporte = async (req, res) => {
   const { materiaId } = req.params;
+  await exigirMateria(req, materiaId);
   const { fechaInicio, fechaFin } = req.query;
   try {
     let query = supabase
@@ -399,6 +432,7 @@ const getReporte = async (req, res) => {
 
 const getReporteClaseCompleto = async (req, res) => {
   const { claseId } = req.params;
+  await exigirClase(req, claseId);
   const { fechaInicio, fechaFin } = req.query;
   try {
     let query = supabase
@@ -445,8 +479,8 @@ const exportarReporteExcel = async (req, res) => {
       .maybeSingle();
     if (!clase) return res.status(403).json({ error: 'No tienes acceso a esta clase' });
 
-    const inicio = fechaInicio || new Date(new Date().setDate(1)).toISOString().split('T')[0];
-    const fin = fechaFin || new Date().toISOString().split('T')[0];
+    const inicio = fechaInicio || primerDiaDelMes();
+    const fin = fechaFin || fechaHondurasHoy();
 
     // Estudiantes de la clase
     const { data: estudiantes } = await supabase
@@ -553,16 +587,8 @@ const exportarReporteExcel = async (req, res) => {
     wsEst.columns = [{ width: 16 }, { width: 22 }, { width: 22 }];
 
     const buffer = await workbook.xlsx.writeBuffer();
-    const fileName = `reporte_${clase.nombre.replace(/\s+/g, '_')}_${inicio}_a_${fin}_${Date.now()}.xlsx`;
-
-    const { error: uploadError } = await supabase.storage
-      .from('reportes')
-      .upload(fileName, buffer, { contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-    if (uploadError) throw uploadError;
-
-    const { data: urlData } = supabase.storage.from('reportes').getPublicUrl(fileName);
-    console.log(`✅ Reporte Excel generado: ${fileName}`);
-    res.json({ success: true, url: urlData.publicUrl });
+    const { url } = await subirPrivado('reportes', `reporte_${nombreArchivoSeguro(clase.nombre)}_${inicio}_a_${fin}.xlsx`, buffer, MIME_XLSX);
+    res.json({ success: true, url });
   } catch (err) {
     console.error('❌ Error en exportarReporteExcel (independiente):', err.message);
     res.status(500).json({ error: err.message || 'Error al generar el reporte' });
@@ -591,7 +617,7 @@ const getMiEstado = async (req, res) => {
 
     // Sin fecha asignada todavía → lo tratamos como NO activo (para que
     // no se cuele nadie que se registró pero nunca configuraste su fecha)
-    const hoy = new Date().toISOString().split('T')[0];
+    const hoy = fechaHondurasHoy();
     const activo = !!profesor.fecha_vencimiento && profesor.fecha_vencimiento >= hoy;
 
     res.json({

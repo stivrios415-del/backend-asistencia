@@ -82,7 +82,7 @@ const crearInstitucion = async (req, res) => {
       .from('instituciones')
       .select('id')
       .eq('codigo', codigoLimpio)
-      .single();
+      .maybeSingle();
 
     if (existente) {
       return res.status(400).json({ error: 'Ya existe una institución con ese código' });

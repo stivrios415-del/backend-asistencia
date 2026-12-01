@@ -14,6 +14,7 @@ router.use(verificarProfesor);
 
 // --- Asistencia básica ---
 router.post('/',                          asistenciaController.registrarAsistencia);
+router.post('/lista',                     asistenciaController.registrarLista);   // lista rápida (varios alumnos)
 router.post('/finalizar-clase',           asistenciaController.finalizarClase);
 router.post('/sync-batch',                asistenciaController.sincronizarAsistenciaBatch);
 
@@ -32,6 +33,7 @@ router.get('/evidencia/:materiaId',       asistenciaController.listarEvidencias)
 router.get('/evidencias',                 asistenciaController.listarEvidenciasRango); // panel de colegios rurales
 
 // --- Panel de inicio ---
+router.get('/pendientes',                 asistenciaController.getPendientes);    // qué le falta hoy al profesor
 router.get('/panel',                      asistenciaController.getPanelProfesor);
 
 // --- Consulta y reportes ---

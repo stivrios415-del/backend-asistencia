@@ -2,28 +2,12 @@ const express = require('express');
 const router = express.Router();
 const { supabase } = require('../config/supabase');
 const { verificarToken, verificarAdmin } = require('../middleware/auth');
+const { traerTodo, lotes } = require('../utils/paginacion');
+const { normalizarTexto: norm } = require('../utils/texto');
 
 router.use(verificarToken, verificarAdmin);
 
-const norm = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
 
-async function traerTodo(construir) {
-  const PAGINA = 1000;
-  const todo = [];
-  for (let desde = 0; ; desde += PAGINA) {
-    const { data, error } = await construir().range(desde, desde + PAGINA - 1);
-    if (error) throw error;
-    todo.push(...data);
-    if (data.length < PAGINA) break;
-  }
-  return todo;
-}
-
-const lotes = (arr, n = 150) => {
-  const r = [];
-  for (let i = 0; i < arr.length; i += n) r.push(arr.slice(i, i + n));
-  return r;
-};
 
 // Aplica estados [{ cedula, grado, carrera, archivado, anio, motivo }] agrupando a los que
 // quedan igual, para hacer pocas consultas en vez de una por alumno.

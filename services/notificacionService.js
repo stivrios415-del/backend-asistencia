@@ -1,7 +1,10 @@
 const { supabase } = require('../config/supabase');
+const { primerDiaDelMes } = require('../utils/fechas');
+const { escaparHtml } = require('../utils/texto');
+const { resumenDeAlumno } = require('./asistenciaService');
+const { enviarCorreo } = require('./correoService');
 
 const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
-const BREVO_API_URL = 'https://api.brevo.com/v3/smtp/email';
 
 // ============================================
 // EMAIL VIA BREVO — API HTTP (NO SMTP)
@@ -41,7 +44,7 @@ const enviarPush = async (expoPushToken, titulo, mensaje, data = {}) => {
     });
     const result = await response.json();
     const ok = result?.data?.status === 'ok';
-    console.log(`📱 Push ${ok ? '✅' : '❌'} → ${expoPushToken.slice(0, 30)}...`);
+    if (!ok) console.warn('📱 Push no entregado:', result?.data?.details?.error || '');
     return ok;
   } catch (error) {
     console.error('❌ Error push:', error.message);
@@ -53,10 +56,6 @@ const enviarPush = async (expoPushToken, titulo, mensaje, data = {}) => {
 // EMAIL VIA BREVO (API HTTP — no SMTP)
 // ============================================
 const enviarEmail = async (emailDestino, nombrePadre, nombreEstudiante, tipo, mensajeHtml) => {
-  if (!process.env.BREVO_API_KEY) {
-    console.error('❌ Email NO enviado — falta BREVO_API_KEY en las variables de entorno de Render.');
-    return false;
-  }
   if (!emailDestino) {
     console.warn('⚠️ Email NO enviado — el padre no tiene correo registrado.');
     return false;
@@ -66,12 +65,6 @@ const enviarEmail = async (emailDestino, nombrePadre, nombreEstudiante, tipo, me
     const colores = { falta: '#F59E0B', tardanza: '#3B82F6', muchas_ausencias: '#EF4444', asistencia: '#10B981' };
     const emoji   = emojis[tipo]  || '📢';
     const color   = colores[tipo] || '#143C65';
-
-    const fromEmail = process.env.EMAIL_FROM;
-    if (!fromEmail) {
-      console.error('❌ Email NO enviado — falta EMAIL_FROM en las variables de entorno de Render.');
-      return false;
-    }
 
     const htmlContent = `
         <!DOCTYPE html><html>
@@ -93,7 +86,7 @@ const enviarEmail = async (emailDestino, nombrePadre, nombreEstudiante, tipo, me
                 <tr>
                   <td style="padding:28px 24px;">
                     <p style="font-size:16px;color:#333;margin-top:0;">
-                      Estimado/a <strong>${nombrePadre}</strong>,
+                      Estimado/a <strong>${escaparHtml(nombrePadre)}</strong>,
                     </p>
                     <div style="background:#FFF8E1;border-left:4px solid ${color};padding:16px;border-radius:6px;margin:16px 0;">
                       <p style="margin:0;font-size:15px;color:#333;line-height:1.6;">${mensajeHtml}</p>
@@ -115,29 +108,11 @@ const enviarEmail = async (emailDestino, nombrePadre, nombreEstudiante, tipo, me
         </body></html>
       `;
 
-    const response = await fetch(BREVO_API_URL, {
-      method: 'POST',
-      headers: {
-        'accept': 'application/json',
-        'api-key': process.env.BREVO_API_KEY,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        sender: { name: 'Asistencia Escolar', email: fromEmail },
-        to: [{ email: emailDestino, name: nombrePadre }],
-        subject: `${emoji} Notificación de asistencia — ${nombreEstudiante}`,
-        htmlContent,
-      }),
+    return enviarCorreo({
+      para: emailDestino, nombre: nombrePadre,
+      asunto: `${emoji} Notificación de asistencia — ${nombreEstudiante}`,
+      html: htmlContent,
     });
-
-    if (!response.ok) {
-      const errBody = await response.text();
-      console.error(`❌ Error email (Brevo API) [${response.status}]:`, errBody);
-      return false;
-    }
-
-    console.log(`📧 Email ✅ → ${emailDestino}`);
-    return true;
   } catch (error) {
     console.error('❌ Error email (Brevo API):', error.message);
     return false;
@@ -184,7 +159,6 @@ const notificarPadresDeEstudiante = async (cedula, tipo, titulo, mensajePush, me
         enviado_push: pushOk
       });
 
-      console.log(`✅ Notificado ${nombrePadre} — push:${pushOk} email:${emailOk}`);
     }
   } catch (error) {
     console.error('❌ notificarPadresDeEstudiante:', error.message);
@@ -201,15 +175,9 @@ const notificarFalta = async (cedula, fecha, institucion_id) => {
       .eq('cedula', cedula).maybeSingle();
     if (!est) return;
 
-    const inicioMes = new Date(); inicioMes.setDate(1);
-    const inicioMesStr = inicioMes.toISOString().split('T')[0];
-    const { count } = await supabase.from('asistencia')
-      .select('id', { count: 'exact', head: true })
-      .eq('cedula', cedula).gte('fecha', inicioMesStr).lte('fecha', fecha);
-
-    const dias      = Math.ceil((new Date(fecha) - new Date(inicioMesStr)) / 86400000) + 1;
-    const faltas    = Math.max(0, dias - (count || 0));
-    const nombreEst = `${est.nombre} ${est.apellido}`;
+    // Días en que hubo clase y el alumno no apareció en ninguna
+    const { diasFaltados: faltas } = await resumenDeAlumno(cedula, primerDiaDelMes(), fecha);
+    const nombreEst = escaparHtml(`${est.nombre} ${est.apellido}`);
     const grado     = `${est.grado}° ${est.seccion}`;
 
     let tipo, titulo, push, email;
@@ -245,7 +213,7 @@ const notificarTardanza = async (cedula, fecha, hora, horaLimite = '07:30') => {
       .eq('cedula', cedula).maybeSingle();
     if (!est) return;
 
-    const nombreEst = `${est.nombre} ${est.apellido}`;
+    const nombreEst = escaparHtml(`${est.nombre} ${est.apellido}`);
     const grado     = `${est.grado}° ${est.seccion}`;
     const push      = `${nombreEst} llegó tarde hoy (${hora}).`;
     const email     = `Su hijo/a <strong>${nombreEst}</strong> (${grado}) llegó tarde el <strong>${fecha}</strong> a las <strong>${hora}</strong>. La hora de entrada es ${horaLimite}.`;
@@ -303,7 +271,9 @@ const getMisNotificaciones = async (req, res) => {
 const marcarNotificacionLeida = async (req, res) => {
   try {
     const { id } = req.params;
-    await supabase.from('notificaciones_padres').update({ leida: true }).eq('id', id);
+    const { data: padre } = await supabase.from('padres').select('id').eq('user_id', req.user.id).maybeSingle();
+    if (!padre) return res.status(404).json({ error: 'Perfil de padre no encontrado' });
+    await supabase.from('notificaciones_padres').update({ leida: true }).eq('id', id).eq('padre_id', padre.id); // solo las propias
     return res.json({ success: true });
   } catch (error) {
     return res.status(500).json({ error: 'Error interno' });
@@ -322,11 +292,11 @@ const notificarAsistencia = async (cedula, fecha, hora, nombreProfesor, nombreMa
       .eq('cedula', cedula).maybeSingle();
     if (!est) return;
 
-    const nombreEst = `${est.nombre} ${est.apellido}`;
+    const nombreEst = escaparHtml(`${est.nombre} ${est.apellido}`);
     const grado     = `${est.grado}° ${est.seccion}`;
     const titulo    = '✅ Asistencia registrada';
     const push      = `${nombreEst} asistió a ${nombreMateria || 'clase'} con ${nombreProfesor || 'el profesor'}. Hora: ${hora}.`;
-    const email     = `Su hijo/a <strong>${nombreEst}</strong> (${grado}) <strong>registró asistencia</strong> el día <strong>${fecha}</strong> a las <strong>${hora}</strong> en la clase de <strong>${nombreMateria || 'clase'}</strong> con el profesor/a <strong>${nombreProfesor || '—'}</strong>.`;
+    const email     = `Su hijo/a <strong>${nombreEst}</strong> (${grado}) <strong>registró asistencia</strong> el día <strong>${fecha}</strong> a las <strong>${hora}</strong> en la clase de <strong>${escaparHtml(nombreMateria || 'clase')}</strong> con el profesor/a <strong>${escaparHtml(nombreProfesor || '—')}</strong>.`;
 
     await notificarPadresDeEstudiante(cedula, 'asistencia', titulo, push, email, {
       nombreEstudiante: nombreEst, fecha, hora, nombreProfesor, nombreMateria
@@ -348,11 +318,11 @@ const notificarFaltaClase = async (cedula, fecha, nombreProfesor, nombreMateria,
       .eq('cedula', cedula).maybeSingle();
     if (!est) return;
 
-    const nombreEst = `${est.nombre} ${est.apellido}`;
+    const nombreEst = escaparHtml(`${est.nombre} ${est.apellido}`);
     const grado     = `${est.grado}° ${est.seccion}`;
     const titulo    = '❌ Ausencia en clase';
     const push      = `${nombreEst} no asistió a ${nombreMateria} con ${nombreProfesor}.`;
-    const email     = `Su hijo/a <strong>${nombreEst}</strong> (${grado}) <strong>no asistió</strong> a la clase de <strong>${nombreMateria}</strong> con el profesor/a <strong>${nombreProfesor}</strong> el día <strong>${fecha}</strong>.`;
+    const email     = `Su hijo/a <strong>${nombreEst}</strong> (${grado}) <strong>no asistió</strong> a la clase de <strong>${escaparHtml(nombreMateria)}</strong> con el profesor/a <strong>${escaparHtml(nombreProfesor)}</strong> el día <strong>${fecha}</strong>.`;
 
     await notificarPadresDeEstudiante(cedula, 'falta', titulo, push, email, {
       nombreEstudiante: nombreEst, fecha, nombreProfesor, nombreMateria

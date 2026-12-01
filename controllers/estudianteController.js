@@ -1,22 +1,11 @@
 const { supabase } = require('../config/supabase');
 const { parseExcel } = require('../utils/excelParser');
+const { traerTodo } = require('../utils/paginacion');
+const { CEDULA_RE, UUID_RE } = require('../utils/validacion');
 
 const BUCKET_FOTOS = 'fotos-estudiantes';
-const CEDULA_RE = /^\d{5,20}$/;
 const MAX_FILAS_EXCEL = 2000;
 
-// Supabase devuelve máximo 1000 filas por consulta: se pagina para no perder estudiantes
-async function traerTodo(construir) {
-  const PAGINA = 1000;
-  const todo = [];
-  for (let desde = 0; ; desde += PAGINA) {
-    const { data, error } = await construir().range(desde, desde + PAGINA - 1);
-    if (error) throw error;
-    todo.push(...data);
-    if (data.length < PAGINA) break;
-  }
-  return todo;
-}
 
 const texto = (v) => (v == null ? '' : String(v).trim());
 
@@ -50,6 +39,13 @@ async function mensajeDuplicado(cedula, institucion_id) {
 const getEstudiantePublico = async (req, res) => {
   const { cedula } = req.params;
   const { institucion_id } = req.query;
+  if (!CEDULA_RE.test(cedula)) return res.status(400).json({ error: 'Cédula inválida' });
+  // Con PUBLICO_EXIGE_INSTITUCION=1 no se puede buscar sin saber el colegio.
+  // Actívalo cuando todos usen la versión nueva de la app.
+  const exige = process.env.PUBLICO_EXIGE_INSTITUCION === '1';
+  if ((exige || institucion_id) && !UUID_RE.test(institucion_id || '')) {
+    return res.status(400).json({ error: 'Falta la institución' });
+  }
 
   try {
     let query = supabase

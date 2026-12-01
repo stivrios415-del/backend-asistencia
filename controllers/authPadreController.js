@@ -1,11 +1,11 @@
 const { supabase, supabaseAdmin } = require('../config/supabase');
+const { CLAVE_MINIMA, CEDULA_RE } = require('../utils/validacion');
+const { exigirPadre } = require('../services/accesoService');
 
 // ============================================
 // REGISTRO DE PADRE
 // ============================================
 const registrarPadre = async (req, res) => {
-  console.log('=== INICIO REGISTRO ===');
-  const totalStart = Date.now();
 
   try {
     const {
@@ -15,20 +15,19 @@ const registrarPadre = async (req, res) => {
       apellido,
       telefono,
       cedula_hijo,
-      institucion_id
+      institucion_id: institucionPedida
     } = req.body;
-
-    console.log('📝 Datos recibidos:', { email, nombre, apellido, cedula_hijo, institucion_id });
 
     // ── Validaciones básicas ──────────────────────────────────
     if (!email || !password || !nombre || !apellido) {
-      console.log('❌ Campos faltantes');
       return res.status(400).json({ error: 'Todos los campos son requeridos' });
     }
 
-    if (password.length < 6) {
-      console.log('❌ Password muy corta');
-      return res.status(400).json({ error: 'La contraseña debe tener al menos 6 caracteres' });
+    if (password.length < CLAVE_MINIMA) {
+      return res.status(400).json({ error: `La contraseña debe tener al menos ${CLAVE_MINIMA} caracteres` });
+    }
+    if (cedula_hijo && !CEDULA_RE.test(cedula_hijo)) {
+      return res.status(400).json({ error: 'La cédula del estudiante no es válida' });
     }
 
     // ── 1. Verificar supabaseAdmin antes de continuar ─────────
@@ -38,14 +37,11 @@ const registrarPadre = async (req, res) => {
     }
 
     // ── 2. Verificar si el email ya está registrado ───────────
-    console.log('🔍 Verificando email...');
-    let t = Date.now();
     const { data: existingUser, error: emailCheckError } = await supabase
       .from('usuarios')
       .select('email')
       .eq('email', email)
       .maybeSingle();
-    console.log(`⏱️ Email check: ${Date.now() - t}ms`);
 
     if (emailCheckError) {
       console.error('❌ Error verificando email:', emailCheckError.message);
@@ -53,21 +49,18 @@ const registrarPadre = async (req, res) => {
     }
 
     if (existingUser) {
-      console.log('❌ Email ya existe');
       return res.status(400).json({ error: 'Este correo ya está registrado' });
     }
 
     // ── 3. Verificar estudiante (si se proporcionó cédula) ────
     let estudianteData = null;
     if (cedula_hijo) {
-      console.log('🔍 Buscando estudiante con cédula:', cedula_hijo);
-      t = Date.now();
       const { data: estudiante, error: errEst } = await supabase
         .from('estudiantes')
         .select('cedula, nombre, apellido, grado, seccion, carrera, institucion_id')
         .eq('cedula', cedula_hijo)
+        .eq('archivado', false)
         .maybeSingle();
-      console.log(`⏱️ Búsqueda estudiante: ${Date.now() - t}ms`);
 
       if (errEst) {
         console.error('❌ Error buscando estudiante:', errEst.message);
@@ -75,24 +68,25 @@ const registrarPadre = async (req, res) => {
       }
 
       if (!estudiante) {
-        console.log('❌ Estudiante no encontrado para cédula:', cedula_hijo);
         return res.status(404).json({ error: 'No se encontró un estudiante con esa cédula' });
       }
 
+      // El padre solo puede registrarse en el colegio de su hijo
+      if (institucionPedida && estudiante.institucion_id !== institucionPedida) {
+        return res.status(404).json({ error: 'No se encontró un estudiante con esa cédula' });
+      }
       estudianteData = estudiante;
-      console.log('✅ Estudiante encontrado:', estudiante.nombre, estudiante.apellido);
     }
 
+    const institucion_id = estudianteData?.institucion_id || institucionPedida || null;
+
     // ── 4. Crear usuario en Supabase Auth ─────────────────────
-    console.log('👤 Creando usuario en Auth...');
-    t = Date.now();
     const { data: authData, error: authError } = await supabaseAdmin.auth.admin.createUser({
       email,
       password,
       email_confirm: true,
       user_metadata: { nombre, apellido, rol: 'padre' }
     });
-    console.log(`⏱️ Auth createUser: ${Date.now() - t}ms`);
 
     if (authError) {
       console.error('❌ Error Auth:', authError.message);
@@ -109,11 +103,8 @@ const registrarPadre = async (req, res) => {
     }
 
     const userId = authData.user.id;
-    console.log('✅ Usuario Auth creado. ID:', userId);
 
     // ── 5. Insertar en tabla usuarios ─────────────────────────
-    console.log('💾 Insertando en tabla usuarios...');
-    t = Date.now();
     const { data: usuarioDB, error: userError } = await supabase
       .from('usuarios')
       .insert({
@@ -124,72 +115,56 @@ const registrarPadre = async (req, res) => {
         telefono: telefono || null,
         rol: 'padre',
         password_hash: 'supabase_auth',
-        institucion_id: institucion_id || estudianteData?.institucion_id || null
+        institucion_id: institucion_id
       })
       .select()
       .single();
-    console.log(`⏱️ Insert usuarios: ${Date.now() - t}ms`);
 
     if (userError) {
       console.error('❌ Error insertando en usuarios:', userError.message);
       // Rollback: eliminar usuario de Auth
       await supabaseAdmin.auth.admin.deleteUser(userId);
-      console.log('🔄 Rollback Auth realizado');
-      return res.status(500).json({ error: 'Error al guardar el usuario: ' + userError.message });
+      return res.status(500).json({ error: 'Error al guardar el usuario: ' });
     }
 
-    console.log('✅ Usuario guardado en BD');
-
     // ── 6. Insertar en tabla padres ───────────────────────────
-    console.log('💾 Insertando en tabla padres...');
-    t = Date.now();
     const { data: padreData, error: padreError } = await supabase
       .from('padres')
       .insert({
         user_id: usuarioDB.id,
         cedula: `PAD-${Date.now()}`,
         telefono_adicional: telefono || null,
-        institucion_id: institucion_id || estudianteData?.institucion_id || null
+        institucion_id: institucion_id
       })
       .select()
       .single();
-    console.log(`⏱️ Insert padres: ${Date.now() - t}ms`);
 
     if (padreError) {
       console.error('❌ Error insertando en padres:', padreError.message);
       // Rollback
       await supabase.from('usuarios').delete().eq('id', userId);
       await supabaseAdmin.auth.admin.deleteUser(userId);
-      console.log('🔄 Rollback completo realizado');
       return res.status(500).json({ error: 'Error al crear el perfil de padre' });
     }
-
-    console.log('✅ Padre guardado en BD');
 
     // ── 7. Vincular estudiante (si aplica) ────────────────────
     let estudianteVinculado = false;
     if (cedula_hijo && estudianteData && padreData) {
-      console.log('🔗 Vinculando estudiante al padre...');
-      t = Date.now();
       const { error: vinculacionError } = await supabase
         .from('padre_estudiante')
         .insert({
           padre_id: padreData.id,
           estudiante_cedula: cedula_hijo,
-          institucion_id: institucion_id || estudianteData.institucion_id
+          institucion_id: institucion_id
         });
-      console.log(`⏱️ Vinculación: ${Date.now() - t}ms`);
 
       if (vinculacionError) {
         // No es crítico, el padre quedó creado
         console.warn('⚠️ Error en vinculación (no crítico):', vinculacionError.message);
       } else {
-        console.log('✅ Estudiante vinculado exitosamente');
         estudianteVinculado = true;
       }
     }
-
-    console.log(`🎉 REGISTRO EXITOSO — Total: ${Date.now() - totalStart}ms`);
 
     return res.status(201).json({
       success: true,
@@ -205,9 +180,9 @@ const registrarPadre = async (req, res) => {
     });
 
   } catch (error) {
-    console.error(`❌ ERROR INESPERADO (${Date.now() - totalStart}ms):`, error.message);
+    console.error(`❌ ERROR INESPERADO:`, error.message);
     console.error(error.stack);
-    return res.status(500).json({ error: 'Error interno del servidor: ' + error.message });
+    return res.status(500).json({ error: 'Error interno del servidor' });
   }
 };
 
@@ -327,7 +302,7 @@ const buscarEstudianteParaVincular = async (req, res) => {
 // ============================================
 const misEstudiantesVinculados = async (req, res) => {
   try {
-    const padreId = req.user.id;
+    const { id: padreId } = await exigirPadre(req.user.id);
 
     const { data, error } = await supabase
       .from('padre_estudiante')

@@ -7,14 +7,13 @@ const {
   exportarReportePDFRango
 } = require('../controllers/reportesPdfController');
 
-// Ajusta esta línea al nombre real de tu middleware de autenticación
-// (el que le pone req.user.institucion_id a la request)
-const { verificarToken } = require('../middleware/auth');
+// Antes bastaba verificarToken: un PADRE podía descargar el reporte de todo el colegio.
+const { verificarProfesor } = require('../middleware/auth');
 
 // GET /api/reportes-pdf/diario?fecha=YYYY-MM-DD&profesorEmail=...&nombreProfesor=...
-router.get('/diario', verificarToken, exportarReportePDF);
+router.get('/diario', verificarProfesor, exportarReportePDF);
 
 // GET /api/reportes-pdf/rango?fechaInicio=...&fechaFin=...&profesorEmail=...
-router.get('/rango', verificarToken, exportarReportePDFRango);
+router.get('/rango', verificarProfesor, exportarReportePDFRango);
 
 module.exports = router;

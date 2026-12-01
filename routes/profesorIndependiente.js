@@ -4,10 +4,11 @@ const router = express.Router();
 const { verificarProfesorIndependiente } = require('../middleware/verificarProfesorIndependiente');
 const ctrl = require('../controllers/profesorIndependienteController');
 
-const upload = multer({ storage: multer.memoryStorage() });
+const { limiteRegistro } = require('../middleware/limites');
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
 
 // Registro y login — públicos
-router.post('/registro', ctrl.registrarProfesorIndependiente);
+router.post('/registro', limiteRegistro, ctrl.registrarProfesorIndependiente);
 
 // 🔒 Todo lo demás requiere token
 router.use(verificarProfesorIndependiente);

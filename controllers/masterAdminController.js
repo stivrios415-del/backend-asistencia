@@ -1,4 +1,6 @@
 const { supabase } = require('../config/supabase');
+const { secretoIgual } = require('../middleware/seguridad');
+const { fechaHondurasHoy, hace } = require('../utils/fechas');
 
 // ════════════════════════════════════════════════════════════════
 // VERIFICAR CÓDIGO DE MASTER ADMIN (público, sin token)
@@ -12,7 +14,7 @@ const verificarCodigoMasterAdmin = async (req, res) => {
     return res.status(500).json({ valido: false, error: 'Configuración de admin incompleta en el servidor' });
   }
 
-  if (!codigo || codigo !== codigoReal) {
+  if (!secretoIgual(codigo, codigoReal)) {
     // Respuesta genérica: no revelamos que existe un modo master admin
     return res.status(401).json({ valido: false });
   }
@@ -33,7 +35,7 @@ const listarProfesoresIndependientes = async (req, res) => {
       .order('fecha_vencimiento', { ascending: true, nullsFirst: true });
     if (error) throw error;
 
-    const hoy = new Date().toISOString().split('T')[0];
+    const hoy = fechaHondurasHoy();
     const profesores = (data || []).map(p => ({
       ...p,
       suscripcion_activa: !!p.fecha_vencimiento && p.fecha_vencimiento >= hoy,
@@ -52,12 +54,10 @@ const renovarProfesorIndependiente = async (req, res) => {
   const { id } = req.params;
   const { dias } = req.body; // ej: 30
 
-  const diasNum = parseInt(dias, 10) || 30;
+  const diasNum = Math.min(Math.max(parseInt(dias, 10) || 30, 1), 400);
 
   try {
-    const nuevaFecha = new Date();
-    nuevaFecha.setDate(nuevaFecha.getDate() + diasNum);
-    const fechaISO = nuevaFecha.toISOString().split('T')[0];
+    const fechaISO = hace(-diasNum);
 
     const { data, error } = await supabase
       .from('profesores_independientes')
@@ -80,9 +80,7 @@ const desactivarProfesorIndependiente = async (req, res) => {
   const { id } = req.params;
 
   try {
-    const ayer = new Date();
-    ayer.setDate(ayer.getDate() - 1);
-    const fechaISO = ayer.toISOString().split('T')[0];
+    const fechaISO = hace(1);
 
     const { data, error } = await supabase
       .from('profesores_independientes')

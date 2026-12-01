@@ -1,4 +1,5 @@
 const { supabase, supabaseAuth } = require('../config/supabase');
+const { fechaHondurasHoy } = require('../utils/fechas');
 
 // ============================================
 // FIX (2026-08-05): supabase.auth.getUser(token) usaba
@@ -19,7 +20,7 @@ const verificarProfesorIndependiente = async (req, res, next) => {
 
   const { data: perfil, error: perfilError } = await supabase
     .from('profesores_independientes')
-    .select('activo')
+    .select('activo, fecha_vencimiento')
     .eq('id', user.id)
     .single();
 
@@ -28,6 +29,13 @@ const verificarProfesorIndependiente = async (req, res, next) => {
   }
   if (!perfil.activo) {
     return res.status(403).json({ error: 'Cuenta desactivada' });
+  }
+
+  // La suscripción se comprueba en el servidor (antes solo la revisaba la pantalla).
+  // /mi-estado queda libre para poder mostrar el aviso de vencimiento.
+  const vigente = !!perfil.fecha_vencimiento && perfil.fecha_vencimiento >= fechaHondurasHoy();
+  if (!vigente && req.path !== '/mi-estado') {
+    return res.status(402).json({ error: 'Tu suscripción está vencida', codigo: 'SUSCRIPCION_VENCIDA' });
   }
 
   req.user = user;

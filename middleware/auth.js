@@ -5,7 +5,8 @@ const { supabase, supabaseAuth } = require('../config/supabase');
 // SEGURIDAD: Cache de tokens validados
 // ============================================
 const tokenCache = new Map();
-const TOKEN_CACHE_TTL = 5 * 60 * 1000;
+const TOKEN_CACHE_TTL = 2 * 60 * 1000;
+const SIN_INSTITUCION = 'No tienes una institución asignada.';
 
 const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
 
@@ -14,7 +15,7 @@ setInterval(() => {
   for (const [k, v] of tokenCache.entries()) {
     if (now > v.expira) tokenCache.delete(k);
   }
-}, 2 * 60 * 1000);
+}, 2 * 60 * 1000).unref();
 
 // ============================================
 // COORDINADOR / COLEGIO ELEGIDO
@@ -94,7 +95,7 @@ const verificarToken = async (req, res, next) => {
       }
 
       if (!perfil) {
-        console.log(`❌ Usuario ${user.email} no encontrado en profesores, red_coordinadores ni usuarios.`);
+        console.warn(`❌ Usuario ${user.id} no encontrado en profesores, red_coordinadores ni usuarios.`);
         return res.status(401).json({ error: 'Usuario no registrado en el sistema' });
       }
       if (perfil.activo === false) return res.status(403).json({ error: 'Cuenta desactivada. Contacta al administrador.' });
@@ -121,9 +122,10 @@ const verificarToken = async (req, res, next) => {
 // ============================================
 const verificarAdmin = (req, res, next) => {
   if (req.user?.rol !== 'admin') {
-    console.warn(`🚨 Acceso denegado admin — usuario: ${req.user?.email} rol: ${req.user?.rol}`);
+    console.warn(`🚨 Acceso denegado admin — usuario: ${req.user?.id} rol: ${req.user?.rol}`);
     return res.status(403).json({ error: 'Acceso denegado. Se requieren permisos de administrador.' });
   }
+  if (!req.user.institucion_id) return res.status(403).json({ error: SIN_INSTITUCION });
   next();
 };
 
@@ -141,9 +143,11 @@ const verificarProfesor = [
       return res.status(403).json({ error: 'Elige un colegio antes de continuar.' });
     }
     if (!['profesor', 'admin'].includes(req.user?.rol)) {
-      console.warn(`🚨 Acceso denegado profesor — usuario: ${req.user?.email} rol: ${req.user?.rol}`);
+      console.warn(`🚨 Acceso denegado profesor — usuario: ${req.user?.id} rol: ${req.user?.rol}`);
       return res.status(403).json({ error: 'Acceso denegado. Se requieren permisos de profesor.' });
     }
+    // Sin colegio no hay datos que mostrar (antes los filtros se omitían y se veían TODOS los colegios)
+    if (!req.user.institucion_id) return res.status(403).json({ error: SIN_INSTITUCION });
     next();
   }
 ];
@@ -153,7 +157,7 @@ const verificarProfesor = [
 // ============================================
 const verificarPadre = (req, res, next) => {
   if (req.user?.rol !== 'padre') {
-    console.warn(`🚨 Acceso denegado padre — usuario: ${req.user?.email} rol: ${req.user?.rol}`);
+    console.warn(`🚨 Acceso denegado padre — usuario: ${req.user?.id} rol: ${req.user?.rol}`);
     return res.status(403).json({ error: 'Acceso denegado. Se requieren permisos de padre.' });
   }
   next();
@@ -176,7 +180,7 @@ const verificarInstitucion = (req, res, next) => {
   const institucionReq = req.params.institucion_id || req.query.institucion_id || req.body.institucion_id;
   if (institucionReq && req.user?.institucion_id &&
       institucionReq !== req.user.institucion_id) {
-    console.warn(`🚨 Intento de acceso a otra institucion — usuario: ${req.user?.email}`);
+    console.warn(`🚨 Intento de acceso a otra institucion — usuario: ${req.user?.id}`);
     return res.status(403).json({ error: 'Acceso denegado. No puedes acceder a datos de otra institucion.' });
   }
   next();
@@ -199,10 +203,11 @@ const verificarRol = (rolesPermitidos) => {
 // ============================================
 // INVALIDAR TOKEN DEL CACHE
 // ============================================
-const invalidarTokenCache = (token) => {
-  if (token) {
-    tokenCache.delete(hashToken(token));
-  }
+const invalidarTokenCache = (token) => { if (token) tokenCache.delete(hashToken(token)); };
+
+// Al desactivar a alguien, su sesión deja de servir de inmediato
+const invalidarUsuario = (userId) => {
+  for (const [k, v] of tokenCache) if (v.user.id === userId) tokenCache.delete(k);
 };
 
 module.exports = {
@@ -214,4 +219,5 @@ module.exports = {
   verificarRol,
   verificarCoordinador,
   invalidarTokenCache,
+  invalidarUsuario,
 };

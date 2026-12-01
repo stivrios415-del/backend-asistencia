@@ -1,4 +1,18 @@
 const { supabase } = require('../config/supabase');
+const { fechaHondurasHoy, hace, esFecha, ultimoDiaDelMes } = require('../utils/fechas');
+const { ErrorHttp } = require('../middleware/errores');
+const { exigirPadre, exigirHijo } = require('../services/accesoService');
+const { resumenDeAlumno } = require('../services/asistenciaService');
+
+// Se ejecuta en toda ruta con :estudianteId. Antes cualquier padre podía consultar a
+// cualquier alumno escribiendo su cédula.
+const soloMisHijos = async (req, res, next) => {
+  req.padre = await exigirPadre(req.user.id);
+  await exigirHijo(req.padre.id, req.params.estudianteId);
+  next();
+};
+
+const porcentajeDe = (r) => (r.diasConClase ? ((r.diasAsistidos / r.diasConClase) * 100).toFixed(1) : '0.0');
 
 // ============================================
 // OBTENER HIJOS DEL PADRE
@@ -6,7 +20,6 @@ const { supabase } = require('../config/supabase');
 const getHijos = async (req, res) => {
   try {
     const userId = req.user.id;
-    console.log('🔍 getHijos - userId:', userId);
 
     // 1. Obtener el id del padre en tabla padres (diferente al user_id)
     const { data: padreRow, error: padreErr } = await supabase
@@ -21,11 +34,9 @@ const getHijos = async (req, res) => {
     }
 
     if (!padreRow) {
-      console.log('⚠️ No se encontró perfil de padre para user_id:', userId);
       return res.json([]);
     }
 
-    console.log('✅ padre.id encontrado:', padreRow.id);
 
     // 2. Buscar hijos vinculados usando el id de padres
     const { data, error } = await supabase
@@ -51,7 +62,6 @@ const getHijos = async (req, res) => {
       foto_url: item.estudiantes?.foto_url
     }));
 
-    console.log(`✅ Hijos encontrados: ${hijos.length}`);
     res.json(hijos);
   } catch (error) {
     console.error('Error en getHijos:', error);
@@ -63,130 +73,68 @@ const getHijos = async (req, res) => {
 // VER ASISTENCIA DE UN ESTUDIANTE
 // ============================================
 const getAsistenciaEstudiante = async (req, res) => {
-  try {
-    const { estudianteId } = req.params;
-    const { fechaInicio, fechaFin, mes, año } = req.query;
-    const institucion_id = req.user.institucion_id;
+  const { estudianteId } = req.params;
+  const { fechaInicio, fechaFin, mes } = req.query;
+  const anio = req.query['año'];
 
-    let inicio, fin;
-    if (fechaInicio && fechaFin) {
-      inicio = fechaInicio;
-      fin = fechaFin;
-    } else if (mes && año) {
-      inicio = `${año}-${mes.toString().padStart(2, '0')}-01`;
-      fin = new Date(año, mes, 0).toISOString().split('T')[0];
-    } else {
-      fin = new Date().toISOString().split('T')[0];
-      inicio = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-    }
-
-    let query = supabase
-      .from('asistencia')
-      .select(`id, fecha, hora, materias (id, nombre, grado, seccion, carrera)`)
-      .eq('cedula', estudianteId)
-      .gte('fecha', inicio)
-      .lte('fecha', fin)
-      .order('fecha', { ascending: false });
-
-    if (institucion_id) query = query.eq('institucion_id', institucion_id);
-
-    const { data, error } = await query;
-    if (error) throw error;
-
-    const totalDias = Math.ceil((new Date(fin) - new Date(inicio)) / (1000 * 60 * 60 * 24)) + 1;
-    const asistencias = data?.length || 0;
-    const faltas = totalDias - asistencias;
-    const porcentaje = totalDias > 0 ? ((asistencias / totalDias) * 100).toFixed(1) : 0;
-
-    const porMes = {};
-    (data || []).forEach(asis => {
-      const mesKey = asis.fecha.substring(0, 7);
-      if (!porMes[mesKey]) porMes[mesKey] = 0;
-      porMes[mesKey]++;
-    });
-
-    res.json({
-      estudiante_id: estudianteId,
-      periodo: { inicio, fin },
-      resumen: { totalDias, asistencias, faltas, porcentaje },
-      asistencias: data || [],
-      por_mes: porMes
-    });
-  } catch (error) {
-    console.error('Error en getAsistenciaEstudiante:', error);
-    res.status(500).json({ error: error.message });
+  let inicio = hace(30), fin = fechaHondurasHoy();
+  if (esFecha(fechaInicio) && esFecha(fechaFin)) { inicio = fechaInicio; fin = fechaFin; }
+  else if (/^\d{1,2}$/.test(mes || '') && mes >= 1 && mes <= 12 && /^\d{4}$/.test(anio || '')) {
+    inicio = `${anio}-${String(mes).padStart(2, '0')}-01`;
+    fin = ultimoDiaDelMes(Number(anio), Number(mes));
   }
+
+  const [{ data, error }, r] = await Promise.all([
+    supabase.from('asistencia')
+      .select('id, fecha, hora, estado, materias (id, nombre, grado, seccion, carrera)')
+      .eq('cedula', estudianteId).gte('fecha', inicio).lte('fecha', fin).order('fecha', { ascending: false }),
+    resumenDeAlumno(estudianteId, inicio, fin),
+  ]);
+  if (error) throw error;
+
+  const por_mes = {};
+  for (const a of data) por_mes[a.fecha.slice(0, 7)] = (por_mes[a.fecha.slice(0, 7)] || 0) + 1;
+
+  res.json({
+    estudiante_id: estudianteId,
+    periodo: { inicio, fin },
+    resumen: { totalDias: r.diasConClase, asistencias: r.diasAsistidos, faltas: r.diasFaltados, porcentaje: porcentajeDe(r) },
+    asistencias: data,
+    por_mes,
+  });
 };
 
 // ============================================
 // OBTENER ESTADÍSTICAS DEL ESTUDIANTE
 // ============================================
 const getEstadisticasEstudiante = async (req, res) => {
-  try {
-    const { estudianteId } = req.params;
-    const { año } = req.query;
-    const institucion_id = req.user.institucion_id;
-    const añoActual = año || new Date().getFullYear();
+  const { estudianteId } = req.params;
+  const pedido = Number(req.query['año']);
+  const anio = Number.isInteger(pedido) && pedido > 2000 && pedido < 2100 ? pedido : Number(fechaHondurasHoy().slice(0, 4));
 
-    const meses = [];
-    for (let mes = 1; mes <= 12; mes++) {
-      const inicio = `${añoActual}-${mes.toString().padStart(2, '0')}-01`;
-      const fin = new Date(añoActual, mes, 0).toISOString().split('T')[0];
+  const [por_mes, { data, error }] = await Promise.all([
+    Promise.all(Array.from({ length: 12 }, async (_, i) => {
+      const mes = i + 1;
+      const r = await resumenDeAlumno(estudianteId, `${anio}-${String(mes).padStart(2, '0')}-01`, ultimoDiaDelMes(anio, mes));
+      return {
+        mes, nombre: new Date(anio, i, 15).toLocaleString('es', { month: 'long' }),
+        asistencias: r.diasAsistidos, total_dias: r.diasConClase, porcentaje: porcentajeDe(r),
+      };
+    })),
+    supabase.from('asistencia').select('materias (id, nombre)').eq('cedula', estudianteId)
+      .gte('fecha', `${anio}-01-01`).lte('fecha', `${anio}-12-31`).neq('estado', 'excusado'),
+  ]);
+  if (error) throw error;
 
-      let query = supabase
-        .from('asistencia')
-        .select('id', { count: 'exact', head: true })
-        .eq('cedula', estudianteId)
-        .gte('fecha', inicio)
-        .lte('fecha', fin);
-
-      if (institucion_id) query = query.eq('institucion_id', institucion_id);
-
-      const { count, error } = await query;
-      if (!error) {
-        const diasEnMes = new Date(añoActual, mes, 0).getDate();
-        meses.push({
-          mes,
-          nombre: new Date(añoActual, mes - 1).toLocaleString('es', { month: 'long' }),
-          asistencias: count || 0,
-          total_dias: diasEnMes,
-          porcentaje: ((count || 0) / diasEnMes * 100).toFixed(1)
-        });
-      }
-    }
-
-    let materiasQuery = supabase
-      .from('asistencia')
-      .select('materias (id, nombre)')
-      .eq('cedula', estudianteId)
-      .gte('fecha', `${añoActual}-01-01`)
-      .lte('fecha', `${añoActual}-12-31`);
-
-    if (institucion_id) materiasQuery = materiasQuery.eq('institucion_id', institucion_id);
-
-    const { data: asistenciasMaterias } = await materiasQuery;
-
-    const materiasCount = {};
-    (asistenciasMaterias || []).forEach(asis => {
-      const nombre = asis.materias?.nombre || 'Sin materia';
-      materiasCount[nombre] = (materiasCount[nombre] || 0) + 1;
-    });
-
-    const materiasTop = Object.entries(materiasCount)
-      .map(([nombre, count]) => ({ nombre, asistencias: count }))
-      .sort((a, b) => b.asistencias - a.asistencias)
-      .slice(0, 5);
-
-    res.json({
-      año: añoActual,
-      por_mes: meses,
-      materias_destacadas: materiasTop,
-      total_asistencias_año: asistenciasMaterias?.length || 0
-    });
-  } catch (error) {
-    console.error('Error en getEstadisticasEstudiante:', error);
-    res.status(500).json({ error: error.message });
-  }
+  const conteo = {};
+  for (const a of data) { const n = a.materias?.nombre || 'Sin materia'; conteo[n] = (conteo[n] || 0) + 1; }
+  res.json({
+    año: anio,
+    por_mes,
+    materias_destacadas: Object.entries(conteo).map(([nombre, asistencias]) => ({ nombre, asistencias }))
+      .sort((a, b) => b.asistencias - a.asistencias).slice(0, 5),
+    total_asistencias_año: data.length,
+  });
 };
 
 // ============================================
@@ -241,158 +189,73 @@ const getHorariosEstudiante = async (req, res) => {
 // OBTENER ALERTAS DEL ESTUDIANTE
 // ============================================
 const getAlertasEstudiante = async (req, res) => {
-  try {
-    const { estudianteId } = req.params;
-    const institucion_id = req.user.institucion_id;
-    const padreId = req.user.id;
-
-    const alertas = [];
-
-    const hoy = new Date();
-    const hace30Dias = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    const inicio = hace30Dias.toISOString().split('T')[0];
-    const fin = hoy.toISOString().split('T')[0];
-
-    let queryAsistencias = supabase
-      .from('asistencia')
-      .select('id', { count: 'exact' })
-      .eq('cedula', estudianteId)
-      .gte('fecha', inicio)
-      .lte('fecha', fin);
-
-    if (institucion_id) queryAsistencias = queryAsistencias.eq('institucion_id', institucion_id);
-
-    const { count: asistencias30, error: errAsis } = await queryAsistencias;
-
-    if (!errAsis) {
-      const faltas30 = 30 - (asistencias30 || 0);
-      if (faltas30 >= 5) {
-        alertas.push({
-          id: `falta_${Date.now()}`,
-          tipo: 'danger',
-          titulo: '🔴 Alerta de asistencia',
-          mensaje: `Su hijo(a) tiene ${faltas30} faltas en los últimos 30 días.`,
-          fecha_creacion: new Date().toISOString(),
-          leida: false
-        });
-      } else if (faltas30 >= 3) {
-        alertas.push({
-          id: `falta_${Date.now()}`,
-          tipo: 'warning',
-          titulo: '⚠️ Faltas recientes',
-          mensaje: `Su hijo(a) tiene ${faltas30} faltas en los últimos 30 días.`,
-          fecha_creacion: new Date().toISOString(),
-          leida: false
-        });
-      }
-    }
-
-    let queryAlertas = supabase
-      .from('alertas_padres')
-      .select('*')
-      .eq('estudiante_cedula', estudianteId)
-      .eq('padre_id', padreId)
-      .order('fecha_creacion', { ascending: false });
-
-    if (institucion_id) queryAlertas = queryAlertas.eq('institucion_id', institucion_id);
-
-    const { data: alertasGuardadas } = await queryAlertas;
-    if (alertasGuardadas) alertas.push(...alertasGuardadas);
-
-    res.json(alertas.sort((a, b) => new Date(b.fecha_creacion) - new Date(a.fecha_creacion)));
-  } catch (error) {
-    console.error('Error en getAlertasEstudiante:', error);
-    res.json([]);
+  const { estudianteId } = req.params;
+  const r = await resumenDeAlumno(estudianteId, hace(30), fechaHondurasHoy());
+  const alertas = [];
+  if (r.diasFaltados >= 3) {
+    const grave = r.diasFaltados >= 5;
+    alertas.push({
+      id: `falta_${fechaHondurasHoy()}`,
+      tipo: grave ? 'danger' : 'warning',
+      titulo: grave ? '🔴 Alerta de asistencia' : '⚠️ Faltas recientes',
+      mensaje: `Su hijo(a) tiene ${r.diasFaltados} faltas en los últimos 30 días.${grave ? ' Por favor, comuníquese con la coordinación académica.' : ''}`,
+      fecha_creacion: new Date().toISOString(),
+      leida: false,
+    });
   }
+  const { data } = await supabase.from('alertas_padres').select('*')
+    .eq('estudiante_cedula', estudianteId).eq('padre_id', req.padre.id);
+  alertas.push(...(data || []));
+  res.json(alertas.sort((a, b) => new Date(b.fecha_creacion) - new Date(a.fecha_creacion)));
 };
 
 // ============================================
-// MARCAR ALERTA COMO LEÍDA
+// MARCAR ALERTA COMO LEÍDA (solo las propias)
 // ============================================
 const marcarAlertaLeida = async (req, res) => {
-  try {
-    const { alertaId } = req.params;
-
-    const { error } = await supabase
-      .from('alertas_padres')
-      .update({ leida: true, fecha_leida: new Date().toISOString() })
-      .eq('id', alertaId);
-
-    if (error) throw error;
-
-    res.json({ success: true });
-  } catch (error) {
-    console.error('Error en marcarAlertaLeida:', error);
-    res.status(500).json({ error: error.message });
-  }
+  const padre = await exigirPadre(req.user.id);
+  const { error } = await supabase.from('alertas_padres')
+    .update({ leida: true, fecha_leida: new Date().toISOString() })
+    .eq('id', req.params.alertaId).eq('padre_id', padre.id);
+  if (error) throw new ErrorHttp(400, 'No se pudo marcar la alerta');
+  res.json({ success: true });
 };
 
 // ============================================
 // GENERAR REPORTE DEL ESTUDIANTE
 // ============================================
 const generarReporteEstudiante = async (req, res) => {
-  try {
-    const { estudianteId } = req.params;
-    const { fechaInicio, fechaFin } = req.query;
-    const institucion_id = req.user.institucion_id;
+  const { estudianteId } = req.params;
+  const inicio = esFecha(req.query.fechaInicio) ? req.query.fechaInicio : `${fechaHondurasHoy().slice(0, 4)}-01-01`;
+  const fin = esFecha(req.query.fechaFin) ? req.query.fechaFin : fechaHondurasHoy();
 
-    const inicio = fechaInicio || new Date(new Date().getFullYear(), 0, 1).toISOString().split('T')[0];
-    const fin = fechaFin || new Date().toISOString().split('T')[0];
+  const [{ data: est }, { data, error }, r] = await Promise.all([
+    supabase.from('estudiantes').select('cedula, nombre, apellido, grado, seccion, carrera').eq('cedula', estudianteId).maybeSingle(),
+    supabase.from('asistencia').select('fecha, hora, estado, materias (nombre)')
+      .eq('cedula', estudianteId).gte('fecha', inicio).lte('fecha', fin).order('fecha', { ascending: true }),
+    resumenDeAlumno(estudianteId, inicio, fin),
+  ]);
+  if (error) throw error;
+  if (!est) throw new ErrorHttp(404, 'Estudiante no encontrado');
 
-    const { data: estudiante, error: errEst } = await supabase
-      .from('estudiantes')
-      .select('*')
-      .eq('cedula', estudianteId)
-      .single();
-
-    if (errEst) throw errEst;
-
-    let query = supabase
-      .from('asistencia')
-      .select(`fecha, hora, materias (id, nombre, grado, seccion, carrera)`)
-      .eq('cedula', estudianteId)
-      .gte('fecha', inicio)
-      .lte('fecha', fin)
-      .order('fecha', { ascending: true });
-
-    if (institucion_id) query = query.eq('institucion_id', institucion_id);
-
-    const { data: asistencias, error } = await query;
-    if (error) throw error;
-
-    const totalDias = Math.ceil((new Date(fin) - new Date(inicio)) / (1000 * 60 * 60 * 24)) + 1;
-    const asistenciasCount = asistencias?.length || 0;
-    const faltas = totalDias - asistenciasCount;
-    const porcentaje = totalDias > 0 ? ((asistenciasCount / totalDias) * 100).toFixed(1) : 0;
-
-    res.json({
-      estudiante: {
-        nombre: `${estudiante.nombre} ${estudiante.apellido}`,
-        cedula: estudiante.cedula,
-        grado: estudiante.grado,
-        seccion: estudiante.seccion,
-        carrera: estudiante.carrera || 'General'
-      },
-      periodo: { inicio, fin },
-      estadisticas: {
-        total_dias: totalDias,
-        asistencias: asistenciasCount,
-        faltas,
-        porcentaje_asistencia: porcentaje
-      },
-      detalle_asistencias: (asistencias || []).map(a => ({
-        fecha: a.fecha,
-        hora: a.hora,
-        materia: a.materias?.nombre || 'General'
-      }))
-    });
-  } catch (error) {
-    console.error('Error en generarReporteEstudiante:', error);
-    res.status(500).json({ error: error.message });
-  }
+  res.json({
+    estudiante: {
+      nombre: `${est.nombre} ${est.apellido}`, cedula: est.cedula,
+      grado: est.grado, seccion: est.seccion, carrera: est.carrera || 'General',
+    },
+    periodo: { inicio, fin },
+    estadisticas: {
+      total_dias: r.diasConClase, asistencias: r.diasAsistidos,
+      faltas: r.diasFaltados, porcentaje_asistencia: porcentajeDe(r),
+    },
+    detalle_asistencias: data.map((a) => ({
+      fecha: a.fecha, hora: a.hora, estado: a.estado || 'presente', materia: a.materias?.nombre || 'General',
+    })),
+  });
 };
 
 module.exports = {
+  soloMisHijos,
   getHijos,
   getAsistenciaEstudiante,
   getEstadisticasEstudiante,

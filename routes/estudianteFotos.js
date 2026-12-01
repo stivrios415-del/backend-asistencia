@@ -33,7 +33,7 @@ router.post('/:cedula', (req, res, next) => {
       .select('cedula, institucion_id, foto_url').eq('cedula', cedula).single();
     if (!est) return res.status(404).json({ error: 'Estudiante no encontrado' });
     const inst = req.user.institucion_id;
-    if (inst && est.institucion_id && est.institucion_id !== inst) {
+    if (est.institucion_id !== inst) {
       return res.status(403).json({ error: 'Este estudiante pertenece a otra institución' });
     }
 

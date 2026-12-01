@@ -1,4 +1,6 @@
 const { supabase, supabaseAdmin } = require('../config/supabase');
+const { invalidarUsuario } = require('../middleware/auth');
+const { CLAVE_MINIMA } = require('../utils/validacion');
 
 // Obtener todos los profesores (solo administradores)
 const getProfesores = async (req, res) => {
@@ -29,6 +31,9 @@ const registrarProfesor = async (req, res) => {
   if (!email || !nombre || !password) {
     return res.status(400).json({ error: 'Faltan datos' });
   }
+  if (password.length < CLAVE_MINIMA) {
+    return res.status(400).json({ error: `La contraseña debe tener al menos ${CLAVE_MINIMA} caracteres` });
+  }
 
   if (!supabaseAdmin) {
     return res.status(500).json({ error: 'El servidor no tiene configurada la clave de administración (SUPABASE_SERVICE_KEY)' });
@@ -57,7 +62,10 @@ const registrarProfesor = async (req, res) => {
         rol: 'profesor',
         institucion_id
       }]);
-    if (insertError) throw insertError;
+    if (insertError) {
+      await supabaseAdmin.auth.admin.deleteUser(authData.user.id); // no dejar usuarios a medias
+      throw insertError;
+    }
 
     res.json({ message: 'Profesor registrado correctamente', id: authData.user.id });
   } catch (error) {
@@ -70,15 +78,16 @@ const registrarProfesor = async (req, res) => {
 const toggleActivoProfesor = async (req, res) => {
   const { id } = req.params;
   const { activo } = req.body;
-  const institucion_id = req.user?.institucion_id;
+  const institucion_id = req.user.institucion_id;
+  if (typeof activo !== 'boolean') return res.status(400).json({ error: 'Estado inválido' });
+  if (id === req.user.id) return res.status(400).json({ error: 'No puedes desactivar tu propia cuenta' });
 
   try {
-    let query = supabase.from('profesores').update({ activo }).eq('id', id);
-    if (institucion_id) {
-      query = query.eq('institucion_id', institucion_id);
-    }
-    const { error } = await query;
+    const { data, error } = await supabase.from('profesores').update({ activo })
+      .eq('id', id).eq('institucion_id', institucion_id).select('id');
     if (error) throw error;
+    if (!data.length) return res.status(404).json({ error: 'Profesor no encontrado' });
+    invalidarUsuario(id);
     res.json({ message: `Profesor ${activo ? 'activado' : 'desactivado'} correctamente` });
   } catch (error) {
     console.error('Error al cambiar estado:', error);

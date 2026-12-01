@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { verificarToken, verificarPadre } = require('../middleware/auth');
 const {
+  soloMisHijos,
   getHijos,
   getAsistenciaEstudiante,
   getEstadisticasEstudiante,
@@ -22,12 +23,12 @@ router.use(verificarPadre);
 
 // Panel
 router.get('/hijos',                        getHijos);
-router.get('/asistencia/:estudianteId',     getAsistenciaEstudiante);
-router.get('/estadisticas/:estudianteId',   getEstadisticasEstudiante);
-router.get('/horarios/:estudianteId',       getHorariosEstudiante);
-router.get('/alertas/:estudianteId',        getAlertasEstudiante);
+router.get('/asistencia/:estudianteId',     soloMisHijos, getAsistenciaEstudiante);
+router.get('/estadisticas/:estudianteId',   soloMisHijos, getEstadisticasEstudiante);
+router.get('/horarios/:estudianteId',       soloMisHijos, getHorariosEstudiante);
+router.get('/alertas/:estudianteId',        soloMisHijos, getAlertasEstudiante);
 router.put('/alertas/:alertaId/leer',       marcarAlertaLeida);
-router.get('/reporte/:estudianteId',        generarReporteEstudiante);
+router.get('/reporte/:estudianteId',        soloMisHijos, generarReporteEstudiante);
 
 // Notificaciones push
 router.post('/push-token',                  actualizarPushToken);

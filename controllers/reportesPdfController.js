@@ -1,6 +1,11 @@
 const { supabase } = require('../config/supabase');
 const PDFDocument  = require('pdfkit');
 const axios        = require('axios');
+const { ErrorHttp } = require('../middleware/errores');
+const { esFecha } = require('../utils/fechas');
+const { obtenerInstitucion } = require('../services/asistenciaService');
+const { resolverProfesorId, idsMateriasDe } = require('../services/accesoService');
+const { subirPrivado } = require('../services/almacenamiento');
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -9,29 +14,15 @@ function hexToRgb(hex) {
   return [parseInt(c.slice(0,2),16), parseInt(c.slice(2,4),16), parseInt(c.slice(4,6),16)];
 }
 
-async function obtenerInstitucion(institucion_id) {
-  if (!institucion_id) return { nombre: 'Sistema de Asistencia', color_primario: '#143C65', color_secundario: '#256D5B', logo_url: null };
-  const { data } = await supabase.from('instituciones')
-    .select('nombre, color_primario, color_secundario, logo_url').eq('id', institucion_id).single();
-  return data || { nombre: 'Sistema de Asistencia', color_primario: '#143C65', color_secundario: '#256D5B', logo_url: null };
-}
-
 async function descargarImagen(url) {
-  if (!url) return null;
+  if (!/^https:\/\//i.test(url || '')) return null;
   try {
-    const r = await axios.get(url, { responseType: 'arraybuffer', timeout: 8000 });
+    const r = await axios.get(url, { responseType: 'arraybuffer', timeout: 8000, maxContentLength: 3 * 1024 * 1024, maxRedirects: 0 });
     return Buffer.from(r.data);
   } catch (e) { console.warn('⚠️ Logo no descargado:', e.message); return null; }
 }
 
-async function subirYRetornarUrl(buffer, fileName) {
-  const { error } = await supabase.storage.from('reportes').upload(fileName, buffer, {
-    contentType: 'application/pdf', upsert: false
-  });
-  if (error) throw error;
-  const { data } = supabase.storage.from('reportes').getPublicUrl(fileName);
-  return data.publicUrl;
-}
+const subirYRetornarUrl = async (buffer, nombre) => (await subirPrivado('reportes', nombre, buffer, 'application/pdf')).url;
 
 function fmtFecha(str) {
   return new Date(str + 'T12:00:00').toLocaleDateString('es-HN', {
@@ -101,16 +92,10 @@ function headerTabla(doc, cols, y, color) {
   return y+15;
 }
 
-// ── Obtener materias del profesor ─────────────────────────────────────────────
-async function getMateriaIds(profesorEmail, institucion_id) {
-  if (!profesorEmail || profesorEmail === 'all') return null;
-  let { data: prof } = await supabase.from('profesores').select('id').eq('email', profesorEmail.trim()).single();
-  if (!prof) { const { data: p2 } = await supabase.from('profesores').select('id').eq('email', profesorEmail.trim().toLowerCase()).single(); prof = p2; }
-  if (!prof) return [];
-  let q = supabase.from('materias').select('id').eq('profesor_id', prof.id);
-  if (institucion_id) q = q.eq('institucion_id', institucion_id);
-  const { data } = await q;
-  return data ? data.map(m => m.id) : [];
+// ── Clases que puede ver quien pide el reporte (null = todo el colegio, solo admin) ──
+async function idsVisibles(req) {
+  const profesorId = await resolverProfesorId(req, req.query.profesorEmail);
+  return profesorId ? idsMateriasDe(req.user.institucion_id, profesorId) : null;
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -120,7 +105,7 @@ async function getMateriaIds(profesorEmail, institucion_id) {
 const exportarReportePDF = async (req, res) => {
   const { fecha, profesorEmail, nombreProfesor, grado, seccion } = req.query;
   const institucion_id = req.user.institucion_id;
-  if (!fecha) return res.status(400).json({ error: 'Falta parámetro fecha' });
+  if (!esFecha(fecha)) return res.status(400).json({ error: 'Falta una fecha válida' });
 
   try {
     const inst = await obtenerInstitucion(institucion_id);
@@ -136,8 +121,8 @@ const exportarReportePDF = async (req, res) => {
       materias (id, grado, seccion, carrera, nombre, profesor_id,
         profesores:profesor_id (nombre))
     `).eq('fecha', fecha);
-    if (institucion_id) q = q.eq('institucion_id', institucion_id);
-    const ids = await getMateriaIds(profesorEmail, institucion_id);
+    q = q.eq('institucion_id', institucion_id);
+    const ids = await idsVisibles(req);
     if (ids !== null) {
       if (ids.length === 0) return res.json({ success: true, url: null, mensaje: 'Sin asistencias' });
       q = q.in('materia_id', ids);
@@ -253,9 +238,9 @@ const exportarReportePDF = async (req, res) => {
     doc.flushPages(); doc.end();
     await new Promise(r=>doc.on('end',r));
     const pdf=Buffer.concat(chunks);
-    const url=await subirYRetornarUrl(pdf,`reportes_pdf/diario_${fecha}_${Date.now()}.pdf`);
+    const url=await subirYRetornarUrl(pdf,`reportes_pdf/diario_${fecha}.pdf`);
     return res.json({success:true,url});
-  } catch(e){ console.error('❌ PDF diario:',e.message); return res.status(500).json({error:e.message}); }
+  } catch(e){ if (e instanceof ErrorHttp) throw e; console.error('❌ PDF diario:',e.message); return res.status(500).json({error:e.message}); }
 };
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -265,7 +250,7 @@ const exportarReportePDF = async (req, res) => {
 const exportarReportePDFRango = async (req, res) => {
   const { fechaInicio, fechaFin, profesorEmail, nombreProfesor } = req.query;
   const institucion_id = req.user.institucion_id;
-  if (!fechaInicio||!fechaFin) return res.status(400).json({error:'Falta fechaInicio o fechaFin'});
+  if (!esFecha(fechaInicio)||!esFecha(fechaFin)) return res.status(400).json({error:'Falta fechaInicio o fechaFin'});
 
   try {
     const inst = await obtenerInstitucion(institucion_id);
@@ -280,7 +265,7 @@ const exportarReportePDFRango = async (req, res) => {
       materias (id, nombre, grado, seccion, profesor_id, profesores:profesor_id(nombre))
     `).gte('fecha',fechaInicio).lte('fecha',fechaFin).order('fecha',{ascending:true});
     if (institucion_id) q=q.eq('institucion_id',institucion_id);
-    const ids=await getMateriaIds(profesorEmail,institucion_id);
+    const ids=await idsVisibles(req);
     if(ids!==null){
       if(ids.length===0) return res.json({success:true,url:null,mensaje:'Sin asistencias'});
       q=q.in('materia_id',ids);
@@ -347,9 +332,9 @@ const exportarReportePDFRango = async (req, res) => {
     doc.flushPages(); doc.end();
     await new Promise(r=>doc.on('end',r));
     const pdf=Buffer.concat(chunks);
-    const url=await subirYRetornarUrl(pdf,`reportes_pdf/rango_${fechaInicio}_${fechaFin}_${Date.now()}.pdf`);
+    const url=await subirYRetornarUrl(pdf,`reportes_pdf/rango_${fechaInicio}_${fechaFin}.pdf`);
     return res.json({success:true,url});
-  } catch(e){ console.error('❌ PDF rango:',e.message); return res.status(500).json({error:e.message}); }
+  } catch(e){ if (e instanceof ErrorHttp) throw e; console.error('❌ PDF rango:',e.message); return res.status(500).json({error:e.message}); }
 };
 
 module.exports = { exportarReportePDF, exportarReportePDFRango };
