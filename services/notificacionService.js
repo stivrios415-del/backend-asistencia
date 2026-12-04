@@ -3,6 +3,8 @@ const { primerDiaDelMes } = require('../utils/fechas');
 const { escaparHtml } = require('../utils/texto');
 const { resumenDeAlumno } = require('./asistenciaService');
 const { enviarCorreo } = require('./correoService');
+const { fechaHondurasHoy } = require('../utils/fechas');
+const whatsapp = require('./whatsappService');
 
 const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
 
@@ -119,6 +121,28 @@ const enviarEmail = async (emailDestino, nombrePadre, nombreEstudiante, tipo, me
   }
 };
 
+// Las columnas de WhatsApp solo existen después de ejecutar sql/02_whatsapp.sql.
+// Si faltan, se sigue notificando por push y correo.
+async function usuariosDePadres(userIds) {
+  const base = 'id, email, nombre, apellido';
+  if (whatsapp.whatsappActivo()) {
+    const { data, error } = await supabase.from('usuarios').select(`${base}, telefono, whatsapp_autorizado`).in('id', userIds);
+    if (!error) return data;
+    console.error('❌ WhatsApp: faltan columnas, ejecuta sql/02_whatsapp.sql');
+  }
+  const { data } = await supabase.from('usuarios').select(base).in('id', userIds);
+  return data || [];
+}
+
+// Tope de mensajes de WhatsApp por padre al día (cada mensaje cuesta)
+async function bajoTopeDiario(padreId) {
+  const { count, error } = await supabase.from('notificaciones_padres')
+    .select('id', { count: 'exact', head: true })
+    .eq('padre_id', padreId).eq('enviado_whatsapp', true)
+    .gte('created_at', `${fechaHondurasHoy()}T00:00:00-06:00`);
+  return !error && (count || 0) < whatsapp.maximoDiario();
+}
+
 // ============================================
 // CORE: NOTIFICAR A TODOS LOS PADRES DE UN ESTUDIANTE
 // ============================================
@@ -134,8 +158,8 @@ const notificarPadresDeEstudiante = async (cedula, tipo, titulo, mensajePush, me
     if (!padres || padres.length === 0) return;
 
     const userIds = padres.map(p => p.user_id);
-    const { data: usuarios } = await supabase
-      .from('usuarios').select('id, email, nombre, apellido').in('id', userIds);
+    const usuarios = await usuariosDePadres(userIds);
+    const conWhatsapp = whatsapp.whatsappActivo() && whatsapp.eventoPermitido(extra.evento);
 
     for (const padre of padres) {
       const usuario = usuarios?.find(u => u.id === padre.user_id);
@@ -150,13 +174,18 @@ const notificarPadresDeEstudiante = async (cedula, tipo, titulo, mensajePush, me
         ? await enviarEmail(usuario.email, nombrePadre, extra.nombreEstudiante || cedula, tipo, mensajeEmailHtml)
         : false;
 
+      const whatsappOk = conWhatsapp && usuario.whatsapp_autorizado && usuario.telefono && await bajoTopeDiario(padre.id)
+        ? await whatsapp.enviarWhatsapp(usuario.telefono, extra.nombreEstudiante || cedula, mensajePush)
+        : false;
+
       await supabase.from('notificaciones_padres').insert({
         padre_id: padre.id,
         estudiante_cedula: cedula,
         tipo, titulo,
         mensaje: mensajePush,
         enviado_email: emailOk,
-        enviado_push: pushOk
+        enviado_push: pushOk,
+        ...(whatsapp.whatsappActivo() ? { enviado_whatsapp: whatsappOk } : {}),
       });
 
     }
@@ -196,7 +225,7 @@ const notificarFalta = async (cedula, fecha, institucion_id) => {
     }
 
     await notificarPadresDeEstudiante(cedula, tipo, titulo, push, email, {
-      nombreEstudiante: nombreEst, fecha, faltas
+      nombreEstudiante: nombreEst, fecha, faltas, evento: faltas >= 3 ? 'muchas_ausencias' : 'falta_dia',
     });
   } catch (error) {
     console.error('❌ notificarFalta:', error.message);
@@ -219,7 +248,7 @@ const notificarTardanza = async (cedula, fecha, hora, horaLimite = '07:30') => {
     const email     = `Su hijo/a <strong>${nombreEst}</strong> (${grado}) llegó tarde el <strong>${fecha}</strong> a las <strong>${hora}</strong>. La hora de entrada es ${horaLimite}.`;
 
     await notificarPadresDeEstudiante(cedula, 'tardanza', '🕐 Llegada tarde', push, email, {
-      nombreEstudiante: nombreEst, fecha, hora
+      nombreEstudiante: nombreEst, fecha, hora, evento: 'tardanza',
     });
   } catch (error) {
     console.error('❌ notificarTardanza:', error.message);
@@ -299,7 +328,7 @@ const notificarAsistencia = async (cedula, fecha, hora, nombreProfesor, nombreMa
     const email     = `Su hijo/a <strong>${nombreEst}</strong> (${grado}) <strong>registró asistencia</strong> el día <strong>${fecha}</strong> a las <strong>${hora}</strong> en la clase de <strong>${escaparHtml(nombreMateria || 'clase')}</strong> con el profesor/a <strong>${escaparHtml(nombreProfesor || '—')}</strong>.`;
 
     await notificarPadresDeEstudiante(cedula, 'asistencia', titulo, push, email, {
-      nombreEstudiante: nombreEst, fecha, hora, nombreProfesor, nombreMateria
+      nombreEstudiante: nombreEst, fecha, hora, nombreProfesor, nombreMateria, evento: 'asistencia',
     });
   } catch (error) {
     console.error('❌ notificarAsistencia:', error.message);
@@ -325,7 +354,7 @@ const notificarFaltaClase = async (cedula, fecha, nombreProfesor, nombreMateria,
     const email     = `Su hijo/a <strong>${nombreEst}</strong> (${grado}) <strong>no asistió</strong> a la clase de <strong>${escaparHtml(nombreMateria)}</strong> con el profesor/a <strong>${escaparHtml(nombreProfesor)}</strong> el día <strong>${fecha}</strong>.`;
 
     await notificarPadresDeEstudiante(cedula, 'falta', titulo, push, email, {
-      nombreEstudiante: nombreEst, fecha, nombreProfesor, nombreMateria
+      nombreEstudiante: nombreEst, fecha, nombreProfesor, nombreMateria, evento: 'falta_clase',
     });
   } catch (error) {
     console.error('❌ notificarFaltaClase:', error.message);

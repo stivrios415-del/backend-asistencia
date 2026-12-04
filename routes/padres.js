@@ -16,6 +16,7 @@ const {
   getMisNotificaciones,
   marcarNotificacionLeida
 } = require('../services/notificacionService');
+const { getWhatsapp, actualizarWhatsapp } = require('../controllers/whatsappPadreController');
 
 // Todas las rutas requieren token + rol padre
 router.use(verificarToken);
@@ -34,5 +35,9 @@ router.get('/reporte/:estudianteId',        soloMisHijos, generarReporteEstudian
 router.post('/push-token',                  actualizarPushToken);
 router.get('/notificaciones',               getMisNotificaciones);
 router.put('/notificaciones/:id/leer',      marcarNotificacionLeida);
+
+// Avisos por WhatsApp (el padre acepta desde la app)
+router.get('/whatsapp',                    getWhatsapp);
+router.put('/whatsapp',                    actualizarWhatsapp);
 
 module.exports = router;

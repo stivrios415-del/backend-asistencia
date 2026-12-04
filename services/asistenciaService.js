@@ -115,7 +115,7 @@ function calcularResumen({ estudiantes, materias, registros, rural = false }) {
 
 async function registrosDeMaterias(ids, inicio, fin) {
   const partes = await Promise.all(lotes(ids, 100).map((grupo) => traerTodo(() => supabase.from('asistencia')
-    .select('id, cedula, materia_id, fecha, estado')
+    .select('id, cedula, materia_id, fecha, hora, estado')
     .in('materia_id', grupo).gte('fecha', inicio).lte('fecha', fin).order('id'))));
   return partes.flat();
 }

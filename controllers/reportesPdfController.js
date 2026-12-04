@@ -337,4 +337,8 @@ const exportarReportePDFRango = async (req, res) => {
   } catch(e){ if (e instanceof ErrorHttp) throw e; console.error('❌ PDF rango:',e.message); return res.status(500).json({error:e.message}); }
 };
 
-module.exports = { exportarReportePDF, exportarReportePDFRango };
+module.exports = {
+  exportarReportePDF, exportarReportePDFRango,
+  // Piezas de dibujo reutilizadas por el reporte de reunión de padres
+  hexToRgb, descargarImagen, encabezado, headerTabla,
+};

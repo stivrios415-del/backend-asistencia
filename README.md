@@ -53,6 +53,23 @@ npm test               # pruebas (no tocan la base de datos real)
 
 El plan gratuito de Render duerme el servicio: si está dormido a esa hora, la tarea no corre.
 
+## Avisos por WhatsApp
+
+1. Ejecuta `sql/02_whatsapp.sql` en Supabase.
+2. En Meta Business: crea una app de WhatsApp, verifica el número y crea un token permanente.
+3. Crea la plantilla `aviso_asistencia` (categoría **Utilidad**, idioma Español) con este texto:
+   `Kairos Assist: aviso sobre {{1}}. {{2}}`
+4. Cuando Meta la apruebe, pon `WHATSAPP_TOKEN` y `WHATSAPP_PHONE_ID` en Render.
+5. Prueba: `node scripts/probarWhatsapp.js 99998888`.
+
+Solo reciben mensajes los padres que activan WhatsApp en la app. Por defecto se envía únicamente
+el aviso diario de faltas (`WHATSAPP_EVENTOS`), con un máximo de 2 mensajes por padre al día.
+
+## Reporte para la reunión de padres
+
+`GET /api/reportes-pdf/reunion?materiaId=…&fechaInicio=…&fechaFin=…`. El admin también puede usar `?grado=10&seccion=A`.
+PDF con el resumen de la clase y una hoja por alumno. El admin ve todas las clases; el profesor, las suyas.
+
 ## Endpoints para automatizar al profesor
 
 - `POST /api/asistencia/lista` `{ materiaId, presentes: [cedula] }`: marca a varios a la vez.
