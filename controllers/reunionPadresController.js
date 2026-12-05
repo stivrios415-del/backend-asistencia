@@ -8,7 +8,7 @@ const { supabase } = require('../config/supabase');
 const { ErrorHttp } = require('../middleware/errores');
 const { esFecha, fechaHondurasHoy, aMinutos } = require('../utils/fechas');
 const { lotes, traerTodo } = require('../utils/paginacion');
-const { nombreArchivoSeguro } = require('../utils/texto');
+const { nombreArchivoSeguro, nombreCompleto, porApellido } = require('../utils/texto');
 const { exigirMateria, esAdmin } = require('../services/accesoService');
 const {
   obtenerInstitucion, estudiantesDeClase, estudiantesActivos, resumenAsistencia, institucionEsRural, mismoGrupo,
@@ -134,7 +134,7 @@ function hojaResumen(doc, ctx, alumnos) {
     if (y > doc.page.height - 60) { doc.addPage(); y = headerTabla(doc, cols, M, ctx.primario); }
     const bajo = a.sesiones && a.pctAsistencia < UMBRAL_BAJO;
     y = filaTabla(doc, cols, [
-      `${a.apellido} ${a.nombre}`,
+      nombreCompleto(a),
       { texto: a.sesiones ? `${a.pctAsistencia}%` : '—', color: bajo ? '#DC2626' : null },
       a.faltas, a.tardanzas, a.excusas,
     ], y, i);
@@ -144,7 +144,7 @@ function hojaResumen(doc, ctx, alumnos) {
 function hojaAlumno(doc, ctx, a) {
   doc.addPage();
   let y = encabezado(doc, ctx.inst, ctx.logo, ctx.generadoPor, ctx.subtitulo);
-  doc.font('Helvetica-Bold').fontSize(15).fillColor('#1E1E1E').text(`${a.nombre} ${a.apellido}`, M, y);
+  doc.font('Helvetica-Bold').fontSize(15).fillColor('#1E1E1E').text(nombreCompleto(a), M, y);
   doc.font('Helvetica').fontSize(9).fillColor('#555')
     .text(`Cédula ${a.cedula}  ·  ${a.grado}° ${a.seccion || ''}  ·  ${a.carrera || ''}`, M, y + 19);
   y += 38;
@@ -216,7 +216,7 @@ const reporteReunionPadres = async (req, res) => {
 
   const { alumnos: lista, titulo: nombreGrupo } = await alumnosDelReporte(req);
   if (!lista.length) throw new ErrorHttp(404, 'Esta clase no tiene alumnos');
-  lista.sort((a, b) => `${a.apellido} ${a.nombre}`.localeCompare(`${b.apellido} ${b.nombre}`, 'es'));
+  lista.sort(porApellido); // la hoja resumen y las hojas por alumno salen en este orden
 
   const profesorId = esAdmin(req) ? null : req.user.id;
   const [r, rural, excusas, inst] = await Promise.all([

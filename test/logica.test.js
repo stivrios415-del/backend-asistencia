@@ -8,6 +8,7 @@ const { limpiar, secretoIgual, anonimizarRuta } = require('../middleware/segurid
 const { rutaDesdeUrl, conAleatorio } = require('../services/almacenamiento');
 const { esFecha, ultimoDiaDelMes } = require('../utils/fechas');
 const { tipoDeImagen } = require('../utils/validacion');
+const { porApellido, nombreCompleto } = require('../utils/texto');
 
 const ana = { cedula: '1', grado: '10', carrera: 'Informática' };
 const luis = { cedula: '2', grado: '10', carrera: 'informatica ' };
@@ -68,6 +69,22 @@ test('utilidades de seguridad', () => {
   assert.match(conAleatorio('r/a.pdf'), /^r\/a_[0-9a-f-]{36}\.pdf$/);
   assert.equal(tipoDeImagen(Buffer.from('<svg onload=alert(1)>')), null);
   assert.equal(tipoDeImagen(Buffer.from([0xff, 0xd8, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0])).ext, 'jpg');
+});
+
+test('orden alfabético de alumnos', () => {
+  const alumnos = [
+    { cedula: '1', apellido: 'Zelaya', nombre: 'Ana' },
+    { cedula: '2', apellido: '  díaz ', nombre: 'Leo' },
+    { cedula: '3', apellido: 'Núñez', nombre: 'Eva' },
+    { cedula: '4', apellido: 'Díaz', nombre: 'Ana' },
+    { cedula: '5', apellido: 'Nuñez', nombre: 'Bea' },
+    { cedula: '6', apellido: 'Álvarez', nombre: 'Luis' },
+    { cedula: '7', apellido: null, nombre: 'Sin Apellido' },
+    { cedula: '8', apellido: 'Nava', nombre: 'Juan' },
+  ];
+  assert.deepEqual(alumnos.sort(porApellido).map((a) => a.cedula), ['7', '6', '4', '2', '8', '5', '3', '1']);
+  assert.equal(nombreCompleto({ apellido: ' Díaz  Paz ', nombre: 'Leo' }), 'Díaz Paz, Leo');
+  assert.equal(nombreCompleto({ apellido: null, nombre: 'Leo' }), 'Leo');
 });
 
 test('fechas', () => {
