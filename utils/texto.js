@@ -11,14 +11,14 @@ const escaparHtml = (valor) =>
 const nombreArchivoSeguro = (valor) =>
   normalizarTexto(valor).replace(/[^a-z0-9_-]+/g, '_').slice(0, 60) || 'archivo';
 
-// ── Orden alfabético de alumnos: apellido y luego nombre ──
-// Ignora mayúsculas, tildes y espacios de más ("  díaz" va junto a "Díaz"); la ñ va después de la n.
+// ── Nombre de alumnos: "Nombre Apellido", en orden alfabético por nombre y luego apellido ──
+// Ignora mayúsculas, tildes y espacios de más ("  ana" va junto a "Ana"); la ñ va después de la n.
 const limpio = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
-const nombreCompleto = (e) => [limpio(e.apellido), limpio(e.nombre)].filter(Boolean).join(', ');
+const nombreCompleto = (e) => [limpio(e.nombre), limpio(e.apellido)].filter(Boolean).join(' ');
 const comparador = new Intl.Collator('es', { sensitivity: 'base', numeric: true });
-const porApellido = (a, b) =>
-  comparador.compare(limpio(a.apellido), limpio(b.apellido))
-  || comparador.compare(limpio(a.nombre), limpio(b.nombre))
+const porNombre = (a, b) =>
+  comparador.compare(limpio(a.nombre), limpio(b.nombre))
+  || comparador.compare(limpio(a.apellido), limpio(b.apellido))
   || String(a.cedula).localeCompare(String(b.cedula));
 
-module.exports = { normalizarTexto, escaparHtml, nombreArchivoSeguro, nombreCompleto, porApellido };
+module.exports = { normalizarTexto, escaparHtml, nombreArchivoSeguro, nombreCompleto, porNombre };

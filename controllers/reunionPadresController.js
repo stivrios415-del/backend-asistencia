@@ -8,7 +8,7 @@ const { supabase } = require('../config/supabase');
 const { ErrorHttp } = require('../middleware/errores');
 const { esFecha, fechaHondurasHoy, aMinutos } = require('../utils/fechas');
 const { lotes, traerTodo } = require('../utils/paginacion');
-const { nombreArchivoSeguro, nombreCompleto, porApellido } = require('../utils/texto');
+const { nombreArchivoSeguro, nombreCompleto, porNombre } = require('../utils/texto');
 const { exigirMateria, esAdmin } = require('../services/accesoService');
 const {
   obtenerInstitucion, estudiantesDeClase, estudiantesActivos, resumenAsistencia, institucionEsRural, mismoGrupo,
@@ -216,7 +216,7 @@ const reporteReunionPadres = async (req, res) => {
 
   const { alumnos: lista, titulo: nombreGrupo } = await alumnosDelReporte(req);
   if (!lista.length) throw new ErrorHttp(404, 'Esta clase no tiene alumnos');
-  lista.sort(porApellido); // la hoja resumen y las hojas por alumno salen en este orden
+  lista.sort(porNombre); // la hoja resumen y las hojas por alumno salen en este orden
 
   const profesorId = esAdmin(req) ? null : req.user.id;
   const [r, rural, excusas, inst] = await Promise.all([

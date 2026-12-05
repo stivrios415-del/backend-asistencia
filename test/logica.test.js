@@ -8,7 +8,7 @@ const { limpiar, secretoIgual, anonimizarRuta } = require('../middleware/segurid
 const { rutaDesdeUrl, conAleatorio } = require('../services/almacenamiento');
 const { esFecha, ultimoDiaDelMes } = require('../utils/fechas');
 const { tipoDeImagen } = require('../utils/validacion');
-const { porApellido, nombreCompleto } = require('../utils/texto');
+const { porNombre, nombreCompleto } = require('../utils/texto');
 
 const ana = { cedula: '1', grado: '10', carrera: 'Informática' };
 const luis = { cedula: '2', grado: '10', carrera: 'informatica ' };
@@ -73,18 +73,19 @@ test('utilidades de seguridad', () => {
 
 test('orden alfabético de alumnos', () => {
   const alumnos = [
-    { cedula: '1', apellido: 'Zelaya', nombre: 'Ana' },
-    { cedula: '2', apellido: '  díaz ', nombre: 'Leo' },
-    { cedula: '3', apellido: 'Núñez', nombre: 'Eva' },
-    { cedula: '4', apellido: 'Díaz', nombre: 'Ana' },
-    { cedula: '5', apellido: 'Nuñez', nombre: 'Bea' },
-    { cedula: '6', apellido: 'Álvarez', nombre: 'Luis' },
-    { cedula: '7', apellido: null, nombre: 'Sin Apellido' },
-    { cedula: '8', apellido: 'Nava', nombre: 'Juan' },
+    { cedula: '1', nombre: 'Zoe', apellido: 'Paz' },
+    { cedula: '2', nombre: '  ángel ', apellido: 'Díaz' },
+    { cedula: '3', nombre: 'Ana', apellido: 'Zelaya' },
+    { cedula: '4', nombre: 'Ana', apellido: 'Díaz' },
+    { cedula: '5', nombre: 'Ñeca', apellido: 'Ruiz' },
+    { cedula: '6', nombre: 'Nora', apellido: 'Paz' },
+    { cedula: '7', nombre: null, apellido: 'Sin Nombre' },
+    { cedula: '8', nombre: 'María José', apellido: 'Luna' },
   ];
-  assert.deepEqual(alumnos.sort(porApellido).map((a) => a.cedula), ['7', '6', '4', '2', '8', '5', '3', '1']);
-  assert.equal(nombreCompleto({ apellido: ' Díaz  Paz ', nombre: 'Leo' }), 'Díaz Paz, Leo');
-  assert.equal(nombreCompleto({ apellido: null, nombre: 'Leo' }), 'Leo');
+  // Ana Díaz, Ana Zelaya, Ángel Díaz, María José Luna, Nora Paz, Ñeca Ruiz, Zoe Paz
+  assert.deepEqual(alumnos.sort(porNombre).map((a) => a.cedula), ['7', '4', '3', '2', '8', '6', '5', '1']);
+  assert.equal(nombreCompleto({ nombre: ' María  José ', apellido: 'Luna' }), 'María José Luna');
+  assert.equal(nombreCompleto({ nombre: 'Leo', apellido: null }), 'Leo');
 });
 
 test('fechas', () => {
