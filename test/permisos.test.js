@@ -289,6 +289,27 @@ test('coordinador: agrega colegios (máximo 5) y sube el logo', async () => {
   assert.equal((await pedir(ADMIN_A, 'POST', '/red/colegios', { nombre: 'Nuevo colegio' })).s, 403);
 });
 
+test('coordinador: eliminar un colegio exige el nombre exacto y no borra datos', async () => {
+  const coord = (metodo, ruta, body, h) => pedir(COORD, metodo, ruta, body, h);
+  bd.instituciones.find((i) => i.id === COL_A).nombre = 'Centro  Básico Las Flores';
+  const asistenciaAntes = bd.asistencia.length;
+
+  assert.equal((await coord('DELETE', `/red/colegios/${COL_A}`, {})).s, 400);
+  assert.equal((await coord('DELETE', `/red/colegios/${COL_A}`, { confirmacion: 'Centro Basico Las Flores' })).s, 400); // sin tilde no
+  assert.equal((await coord('DELETE', `/red/colegios/${COL_B}`, { confirmacion: 'B' })).s, 404); // otra red
+
+  assert.equal((await pedir(PROF_A, 'GET', '/materias')).s, 200);
+  const r = await coord('DELETE', `/red/colegios/${COL_A}`, { confirmacion: '  centro básico las flores ' });
+  assert.deepEqual([r.s, r.d.profesoresDesactivados], [200, 3]);
+  const col = bd.instituciones.find((i) => i.id === COL_A);
+  assert.deepEqual([col.activa, col.red_id], [false, null]);
+  assert.equal(bd.asistencia.length, asistenciaAntes); // nada se borró
+  assert.equal((await pedir(PROF_A, 'GET', '/materias')).s, 403); // sesión cortada
+  // Ya no aparece ni se puede administrar desde la red
+  assert.equal((await coord('GET', '/admin/profesores', null, { 'x-institucion-id': COL_A })).s, 403);
+  assert.equal((await pedir(ADMIN_A, 'DELETE', `/red/colegios/${COL_C}`, { confirmacion: 'C' })).s, 403); // un admin no puede
+});
+
 test('un admin normal no registra profesores en otro colegio', async () => {
   const nuevo = { email: 'x9@x.hn', nombre: 'X', password: 'clave1234' };
   assert.equal((await pedir(ADMIN_A, 'POST', '/admin/profesores', { ...nuevo, institucion_id: COL_C })).s, 403);

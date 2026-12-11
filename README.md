@@ -65,6 +65,21 @@ El plan gratuito de Render duerme el servicio: si está dormido a esa hora, la t
 Solo reciben mensajes los padres que activan WhatsApp en la app. Por defecto se envía únicamente
 el aviso diario de faltas (`WHATSAPP_EVENTOS`), con un máximo de 2 mensajes por padre al día.
 
+## Recuperar un colegio eliminado
+
+Eliminar un colegio (coordinador de red) no borra datos: lo saca de la red, lo desactiva y
+desactiva a sus profesores. Para recuperarlo, en Supabase → SQL Editor:
+
+```sql
+-- 1. Busca el colegio y el id de la red
+select id, nombre, codigo from instituciones where activa = false and red_id is null;
+select id, nombre from redes;
+-- 2. Devuélvelo a su red y reactívalo
+update instituciones set activa = true, red_id = '<id de la red>' where codigo = '<CÓDIGO>';
+-- 3. Reactiva a sus profesores
+update profesores set activo = true where institucion_id = (select id from instituciones where codigo = '<CÓDIGO>');
+```
+
 ## Reporte para la reunión de padres
 
 `GET /api/reportes-pdf/reunion?materiaId=…&fechaInicio=…&fechaFin=…`. El admin también puede usar `?grado=10&seccion=A`.

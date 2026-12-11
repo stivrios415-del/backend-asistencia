@@ -206,6 +206,11 @@ const verificarRol = (rolesPermitidos) => {
 const invalidarTokenCache = (token) => { if (token) tokenCache.delete(hashToken(token)); };
 
 // Al desactivar a alguien, su sesión deja de servir de inmediato
+// Al sacar un colegio de una red, el coordinador deja de poder administrarlo de inmediato
+const olvidarColegio = (institucionId) => {
+  for (const k of cacheColegios.keys()) if (k.endsWith(`|${institucionId}`)) cacheColegios.delete(k);
+};
+
 const invalidarUsuario = (userId) => {
   for (const [k, v] of tokenCache) if (v.user.id === userId) tokenCache.delete(k);
 };
@@ -220,4 +225,5 @@ module.exports = {
   verificarCoordinador,
   invalidarTokenCache,
   invalidarUsuario,
+  olvidarColegio,
 };

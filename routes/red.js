@@ -3,7 +3,7 @@ const router = express.Router();
 const { supabase } = require('../config/supabase');
 const multer = require('multer');
 const { verificarToken, verificarCoordinador } = require('../middleware/auth');
-const { crearColegio, editarColegio, subirLogo, MAX_COLEGIOS_POR_RED, MAX_LOGO } = require('../controllers/redColegiosController');
+const { crearColegio, editarColegio, subirLogo, eliminarColegio, MAX_COLEGIOS_POR_RED, MAX_LOGO } = require('../controllers/redColegiosController');
 
 const uploadLogo = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_LOGO, files: 1 } });
 const recibirLogo = (req, res, next) => uploadLogo.single('logo')(req, res, (err) => {
@@ -62,6 +62,7 @@ router.get('/mi-red', verificarToken, verificarCoordinador, async (req, res) => 
 // Coordinador: agregar y editar sus colegios (máximo 5 por red, ver MAX_COLEGIOS_POR_RED)
 router.post('/colegios', verificarToken, verificarCoordinador, crearColegio);
 router.put('/colegios/:id', verificarToken, verificarCoordinador, editarColegio);
+router.delete('/colegios/:id', verificarToken, verificarCoordinador, eliminarColegio); // pide el nombre exacto
 router.post('/colegios/:id/logo', verificarToken, verificarCoordinador, recibirLogo, subirLogo);
 
 module.exports = router;

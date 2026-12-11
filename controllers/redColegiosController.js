@@ -4,6 +4,7 @@ const { supabase } = require('../config/supabase');
 const { ErrorHttp } = require('../middleware/errores');
 const { UUID_RE, tipoDeImagen } = require('../utils/validacion');
 const { normalizarTexto } = require('../utils/texto');
+const { invalidarUsuario, olvidarColegio } = require('../middleware/auth');
 
 const MAX_COLEGIOS_POR_RED = 5;
 const BUCKET_LOGOS = 'logos';
@@ -18,7 +19,7 @@ const colegiosDeLaRed = async (redId) => {
 
 async function exigirColegioDeMiRed(req, id) {
   if (!UUID_RE.test(id || '')) throw new ErrorHttp(400, 'Colegio inválido');
-  const { data } = await supabase.from('instituciones').select('id, red_id, logo_url').eq('id', id).maybeSingle();
+  const { data } = await supabase.from('instituciones').select('id, nombre, codigo, red_id, logo_url').eq('id', id).maybeSingle();
   if (!data || data.red_id !== req.user.red_id) throw new ErrorHttp(404, 'Colegio no encontrado');
   return data;
 }
@@ -114,4 +115,31 @@ const subirLogo = async (req, res) => {
   res.json({ success: true, logo_url: pub.publicUrl });
 };
 
-module.exports = { crearColegio, editarColegio, subirLogo, MAX_COLEGIOS_POR_RED, MAX_LOGO };
+// Para confirmar se escribe el nombre exacto (sin importar mayúsculas ni espacios de más)
+const mismoNombre = (a, b) => String(a ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
+  === String(b ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+// DELETE /api/red/colegios/:id { confirmacion: "<nombre exacto del colegio>" }
+// NO borra datos: el colegio sale de la red, su código deja de funcionar y sus profesores
+// quedan desactivados. La asistencia, los alumnos y las excusas se conservan.
+// Para recuperarlo ver README ("Recuperar un colegio eliminado").
+const eliminarColegio = async (req, res) => {
+  const colegio = await exigirColegioDeMiRed(req, req.params.id);
+  if (!mismoNombre(req.body.confirmacion, colegio.nombre)) {
+    throw new ErrorHttp(400, 'Para eliminar, escribe el nombre exacto del colegio');
+  }
+
+  const { data: profesores, error: e1 } = await supabase.from('profesores')
+    .update({ activo: false }).eq('institucion_id', colegio.id).select('id');
+  if (e1) throw e1;
+  const { error: e2 } = await supabase.from('instituciones')
+    .update({ activa: false, red_id: null }).eq('id', colegio.id).eq('red_id', req.user.red_id);
+  if (e2) throw e2;
+
+  profesores.forEach((p) => invalidarUsuario(p.id)); // su sesión deja de servir de inmediato
+  olvidarColegio(colegio.id);
+  console.warn(`🗑️ Colegio ${colegio.id} (código ${colegio.codigo}) eliminado de la red ${req.user.red_id} por ${req.user.id}; ${profesores.length} profesores desactivados`);
+  res.json({ success: true, profesoresDesactivados: profesores.length });
+};
+
+module.exports = { crearColegio, editarColegio, subirLogo, eliminarColegio, MAX_COLEGIOS_POR_RED, MAX_LOGO };
