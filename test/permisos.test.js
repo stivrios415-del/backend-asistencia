@@ -5,12 +5,13 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const { randomUUID } = require('node:crypto');
 
-const [COL_A, COL_B, PROF_A, PROF_A2, ADMIN_A, PROF_B, PADRE, INDEP, INDEP_VENCIDO, MAT_A, MAT_A2, MAT_B, CLASE_1, CLASE_2] =
-  Array.from({ length: 14 }, () => randomUUID());
+const [COL_C, COORD, COL_A, COL_B, PROF_A, PROF_A2, ADMIN_A, PROF_B, PADRE, INDEP, INDEP_VENCIDO, MAT_A, MAT_A2, MAT_B, CLASE_1, CLASE_2] =
+  Array.from({ length: 16 }, () => randomUUID());
 const HOY = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Tegucigalpa' });
 
 const base = () => ({
-  instituciones: [{ id: COL_A, es_rural: false, requiere_evidencia: false, nombre: 'A' }, { id: COL_B, nombre: 'B' }],
+  // COL_A y COL_C forman una red rural con un coordinador; COL_B no es de la red
+  instituciones: [{ id: COL_A, es_rural: false, requiere_evidencia: false, nombre: 'A', red_id: 'R1' }, { id: COL_B, nombre: 'B' }, { id: COL_C, nombre: 'C', es_rural: true, red_id: 'R1' }],
   profesores: [
     { id: PROF_A, rol: 'profesor', institucion_id: COL_A, activo: true, email: 'a@x.hn', nombre: 'A' },
     { id: PROF_A2, rol: 'profesor', institucion_id: COL_A, activo: true, email: 'a2@x.hn', nombre: 'A2' },
@@ -19,7 +20,7 @@ const base = () => ({
   usuarios: [{ id: PADRE, rol: 'padre', institucion_id: COL_A, activo: true }],
   padres: [{ id: 'p1', user_id: PADRE }],
   padre_estudiante: [{ padre_id: 'p1', estudiante_cedula: '080100001' }],
-  red_coordinadores: [],
+  red_coordinadores: [{ usuario_id: COORD, red_id: 'R1', activo: true }],
   profesores_independientes: [{ id: INDEP, activo: true, fecha_vencimiento: '2999-01-01' }, { id: INDEP_VENCIDO, activo: true, fecha_vencimiento: '2020-01-01' }],
   clases_independientes: [{ id: CLASE_1, profesor_id: INDEP, nombre: '1' }, { id: CLASE_2, profesor_id: 'otro', nombre: '2' }],
   materias_independientes: [{ id: 'mi1', clase_id: CLASE_1 }, { id: 'mi2', clase_id: CLASE_2 }],
@@ -51,6 +52,12 @@ const falsa = http.createServer((req, res) => {
   req.on('end', () => {
     const u = new URL(req.url, 'http://x');
     const dar = (s, d, h = {}) => { res.writeHead(s, { 'content-type': 'application/json', ...h }); res.end(req.method === 'HEAD' ? '' : JSON.stringify(d)); };
+    if (u.pathname === '/auth/v1/admin/users' && req.method === 'POST') {
+      const { email } = JSON.parse(cuerpo);
+      if (bd.profesores.some((p) => p.email === email)) return dar(422, { msg: 'A user with this email address has already been registered', code: 'email_exists' });
+      return dar(200, { id: randomUUID(), email, aud: 'authenticated' });
+    }
+    if (u.pathname.startsWith('/auth/v1/admin/users/')) return dar(200, {});
     if (u.pathname === '/auth/v1/user') {
       const id = (req.headers.authorization || '').split('.')[1];
       return dar(200, { id, email: 'x@x.hn', aud: 'authenticated' });
@@ -216,6 +223,41 @@ test('al desactivar un profesor su sesión deja de servir', async () => {
   assert.equal((await pedir(ADMIN_A, 'PUT', `/admin/profesores/${PROF_A2}/toggle`, { activo: false })).s, 200);
   assert.equal((await pedir(PROF_A2, 'GET', '/materias')).s, 403);
   assert.equal((await pedir(ADMIN_A, 'PUT', `/admin/profesores/${PROF_B}/toggle`, { activo: false })).s, 404);
+});
+
+test('coordinador rural: registra profesores en cualquier colegio de su red', async () => {
+  const comoCoord = (metodo, ruta, body) => pedir(COORD, metodo, ruta, body, { 'x-institucion-id': COL_A });
+  const nuevo = { email: 'rural@x.hn', nombre: 'Rural', password: 'clave1234' };
+
+  const r = await comoCoord('POST', '/admin/profesores', { ...nuevo, institucion_id: COL_C });
+  assert.equal(r.s, 200);
+  assert.equal(bd.profesores.find((p) => p.email === 'rural@x.hn').institucion_id, COL_C);
+  // Sin elegir, queda en el colegio en el que entró
+  await comoCoord('POST', '/admin/profesores', { ...nuevo, email: 'r2@x.hn' });
+  assert.equal(bd.profesores.find((p) => p.email === 'r2@x.hn').institucion_id, COL_A);
+  // Nunca en un colegio fuera de su red, ni con correo repetido
+  assert.equal((await comoCoord('POST', '/admin/profesores', { ...nuevo, email: 'r3@x.hn', institucion_id: COL_B })).s, 403);
+  assert.equal((await comoCoord('POST', '/admin/profesores', nuevo)).d.error, 'Ya existe una cuenta con ese correo');
+
+  // Lista de toda la red, con el nombre del colegio; nada de COL_B
+  const lista = (await comoCoord('GET', '/admin/profesores?red=1')).d;
+  assert.ok(lista.some((p) => p.email === 'rural@x.hn' && p.institucion_nombre === 'C'));
+  assert.ok(lista.every((p) => p.institucion_id !== COL_B));
+  // Sin ?red=1, solo el colegio activo
+  assert.ok((await comoCoord('GET', '/admin/profesores')).d.every((p) => p.institucion_id === COL_A));
+
+  // Activa o desactiva en cualquier colegio de su red, pero no fuera
+  const rural = bd.profesores.find((p) => p.email === 'rural@x.hn');
+  assert.equal((await comoCoord('PUT', `/admin/profesores/${rural.id}/toggle`, { activo: false })).s, 200);
+  assert.equal((await comoCoord('PUT', `/admin/profesores/${PROF_B}/toggle`, { activo: false })).s, 404);
+});
+
+test('un admin normal no registra profesores en otro colegio', async () => {
+  const nuevo = { email: 'x9@x.hn', nombre: 'X', password: 'clave1234' };
+  assert.equal((await pedir(ADMIN_A, 'POST', '/admin/profesores', { ...nuevo, institucion_id: COL_C })).s, 403);
+  assert.equal((await pedir(ADMIN_A, 'POST', '/admin/profesores', nuevo)).s, 200);
+  assert.equal(bd.profesores.find((p) => p.email === 'x9@x.hn').institucion_id, COL_A);
+  assert.ok((await pedir(ADMIN_A, 'GET', '/admin/profesores?red=1')).d.every((p) => p.institucion_id === COL_A));
 });
 
 test('profesor independiente: solo lo suyo y con suscripción', async () => {
