@@ -62,6 +62,7 @@ const falsa = http.createServer((req, res) => {
       const id = (req.headers.authorization || '').split('.')[1];
       return dar(200, { id, email: 'x@x.hn', aud: 'authenticated' });
     }
+    if (u.pathname.startsWith('/storage/v1/object/logos/') && req.method === 'POST') return dar(200, { Key: u.pathname });
     if (u.pathname.startsWith('/storage/v1/object/sign/')) return dar(200, { signedURL: '/object/sign/reportes/x?token=t' });
     if (u.pathname.startsWith('/storage/')) return dar(200, { Id: '1', Key: u.pathname });
     const tabla = u.pathname.replace('/rest/v1/', '');
@@ -77,7 +78,7 @@ const falsa = http.createServer((req, res) => {
         return dar(409, { code: '23505', message: 'duplicado' });
       }
       bd[tabla].push(...filas);
-      return dar(201, filas);
+      return dar(201, (req.headers.accept || '').includes('vnd.pgrst.object') ? filas[0] : filas);
     }
     let sel = bd[tabla].filter(pasa);
     if (req.method === 'DELETE') bd[tabla] = bd[tabla].filter((f) => !sel.includes(f));
@@ -250,6 +251,42 @@ test('coordinador rural: registra profesores en cualquier colegio de su red', as
   const rural = bd.profesores.find((p) => p.email === 'rural@x.hn');
   assert.equal((await comoCoord('PUT', `/admin/profesores/${rural.id}/toggle`, { activo: false })).s, 200);
   assert.equal((await comoCoord('PUT', `/admin/profesores/${PROF_B}/toggle`, { activo: false })).s, 404);
+});
+
+test('coordinador: agrega colegios (máximo 5) y sube el logo', async () => {
+  const coord = (metodo, ruta, body) => pedir(COORD, metodo, ruta, body);
+  // Ya tiene 2 (A y C)
+  const r = await coord('POST', '/red/colegios', { nombre: 'Escuela Rural El Pino', requiere_evidencia: false, red_id: 'OTRA', codigo: 'HACK' });
+  assert.equal(r.s, 201, JSON.stringify(r.d));
+  const nuevo = bd.instituciones.find((i) => i.id === r.d.id);
+  assert.deepEqual([nuevo.red_id, nuevo.es_rural, nuevo.requiere_evidencia, nuevo.activa], ['R1', true, false, true]);
+  assert.match(nuevo.codigo, /^ESCUEL[A-Z0-9]{3}$/);
+  assert.equal((await coord('POST', '/red/colegios', { nombre: 'X' })).s, 400); // nombre muy corto
+  await coord('POST', '/red/colegios', { nombre: 'Cuarto' });
+  await coord('POST', '/red/colegios', { nombre: 'Quinto' });
+  const sexto = await coord('POST', '/red/colegios', { nombre: 'Sexto' });
+  assert.deepEqual([sexto.s, sexto.d.error], [400, 'Tu red ya tiene el máximo de 5 colegios']);
+
+  // Logo: solo imágenes reales y solo de su red
+  const subir = async (colegio, contenido, tipo = 'image/png') => {
+    const fd = new FormData();
+    fd.append('logo', new Blob([contenido], { type: tipo }), 'logo.png');
+    const x = await fetch(`${url}/red/colegios/${colegio}/logo`, { method: 'POST', body: fd, headers: { authorization: `Bearer aaaaaaaaaa.${COORD}.zzzzzzzzzz` } });
+    return { s: x.status, d: await x.json() };
+  };
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40)]);
+  const ok = await subir(r.d.id, png);
+  assert.equal(ok.s, 200);
+  assert.match(nuevo.logo_url, /\/logos\//);
+  assert.equal((await subir(r.d.id, Buffer.from('<svg onload=alert(1)>'), 'image/svg+xml')).s, 400);
+  assert.equal((await subir(COL_B, png)).s, 404);
+
+  // Editar: nombre sí; colegio de otra red no
+  assert.equal((await coord('PUT', `/red/colegios/${r.d.id}`, { nombre: 'Escuela El Pino' })).s, 200);
+  assert.equal(nuevo.nombre, 'Escuela El Pino');
+  assert.equal((await coord('PUT', `/red/colegios/${COL_B}`, { nombre: 'Robado' })).s, 404);
+  // Un admin normal no puede crear colegios
+  assert.equal((await pedir(ADMIN_A, 'POST', '/red/colegios', { nombre: 'Nuevo colegio' })).s, 403);
 });
 
 test('un admin normal no registra profesores en otro colegio', async () => {
